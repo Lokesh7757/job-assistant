@@ -222,8 +222,19 @@ function renderJobFeed() {
     const score = selected.score || 0;
     const scoreClass = score >= 70 ? 'score-high' : score >= 40 ? 'score-med' : 'score-low';
 
-    const skillsHtml = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('')
-      || '<span style="font-size:12px; color:var(--text-muted);">No specific tech tags detected</span>';
+    // Required vs Preferred skills breakdown
+    const reqMatched = (selected.breakdown?.requiredSkills?.matched || []).map(s => `<span class="skill-pill required-matched">✓ ${escapeHtml(s)}</span>`).join('');
+    const reqMissing = (selected.breakdown?.requiredSkills?.missing || []).map(s => `<span class="skill-pill required-missing">✗ ${escapeHtml(s)}</span>`).join('');
+    const prefMatched = (selected.breakdown?.preferredSkills?.matched || []).map(s => `<span class="skill-pill preferred-matched">★ ${escapeHtml(s)}</span>`).join('');
+    const fallbackSkills = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('');
+    
+    const skillsHtml = (reqMatched || reqMissing || prefMatched)
+      ? `${reqMatched} ${reqMissing} ${prefMatched}`
+      : fallbackSkills || '<span style="font-size:12px; color:var(--text-muted);">No specific tech tags detected</span>';
+
+    const unmet = (selected.unmetRequirements || p.unmetRequirements || []);
+    const unmetHtml = unmet.length ? `<div class="unmet-banner">⚠️ ${escapeHtml(unmet.join(' · '))}</div>` : '';
+    const explanationHtml = selected.explanation ? `<div class="match-explanation">💡 <strong>Match breakdown:</strong> ${escapeHtml(selected.explanation)}</div>` : '';
 
     const rankingHtml = (j.ranking || []).map(r => `
       <div class="rank-item ${r.id === j.selectedProfileId ? 'selected' : ''}">
@@ -248,10 +259,15 @@ function renderJobFeed() {
               <span>Source: ${escapeHtml(j.source)}</span>
             </div>
           </div>
-          <span class="score-badge ${scoreClass}">${score}% Match</span>
+          <div style="text-align:right;">
+            <span class="score-badge ${scoreClass}">${score}% Weighted Match</span>
+            ${selected.legacyScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">(Legacy Keyword: ${selected.legacyScore}%)</div>` : ''}
+          </div>
         </div>
 
+        ${unmetHtml}
         <div class="skill-pills">${skillsHtml}</div>
+        ${explanationHtml}
         <div class="profiles-ranking-strip">${rankingHtml}</div>
 
         <div class="job-footer">

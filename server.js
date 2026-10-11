@@ -96,37 +96,14 @@ function rateLimitEmailSending(req, res, next) {
   next();
 }
 
-// Whitelisted CV Profiles
-const PROFILES = [
-  {
-    id: 'react',
-    name: 'React Developer',
-    resumeFile: 'Lokesh_Khankari_React_js_Developer.pdf',
-    displayName: 'Lokesh_Khankari_React_js_Developer.pdf',
-    keywords: ['react', 'react.js', 'reactjs', 'next.js', 'nextjs', 'react flow', 'redux', 'frontend', 'front-end', 'vite', 'typescript', 'ui development']
-  },
-  {
-    id: 'nodejs',
-    name: 'Node.js Developer',
-    resumeFile: 'Lokesh_Khankari_Node_js_Developer.pdf',
-    displayName: 'Lokesh_Khankari_Node_js_Developer.pdf',
-    keywords: ['node.js', 'nodejs', 'node js', 'express', 'express.js', 'mongodb', 'mongoose', 'backend', 'back-end', 'rest api', 'rest apis', 'aws', 'jwt', 'api development', 'api optimization']
-  },
-  {
-    id: 'angular',
-    name: 'Angular Developer',
-    resumeFile: 'Lokesh_Khankari_Angular_Developer.pdf',
-    displayName: 'Lokesh_Khankari_Angular_Developer.pdf',
-    keywords: ['angular', 'rxjs', 'signals', 'angular signals', 'primeng', 'standalone components', 'route guards', 'lazy loading', 'typescript', 'angular services']
-  },
-  {
-    id: 'fullstack',
-    name: 'Full Stack Developer',
-    resumeFile: 'Lokesh_Khankari.pdf',
-    displayName: 'Lokesh_Khankari.pdf',
-    keywords: ['full stack', 'fullstack', 'mern', 'mean', 'react', 'angular', 'node.js', 'nodejs', 'express', 'mongodb', 'aws', 'rest api', 'typescript']
-  }
-];
+// Import Advanced Explainable Matching Engine
+const {
+  PROFILES,
+  scoreProfilesAdvanced,
+  separateRequiredAndPreferredSkills,
+  classifyRole,
+  checkMandatoryRequirements
+} = require('./matchingEngine');
 
 function resolveResumePath(profile) {
   if (!profile) return null;
@@ -198,48 +175,43 @@ function parseJob(raw) {
   const email = firstMatch(text, /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
   const url = (text.match(/https?:\/\/[^\s)\]>]+/i) || [''])[0].replace(/[.,]+$/, '');
 
-  const skillLine = firstMatch(text, /(?:required skills|skills|required tech(?:nologies)?|tech stack|stack)\s*[:\-–]?\s*([^\n]+)/i);
-  const commonSkills = [
-    'Node.js', 'Express', 'MongoDB', 'REST APIs', 'AWS', 'React', 'Angular',
-    'TypeScript', 'Next.js', 'JavaScript', 'Python', 'MySQL', 'PostgreSQL',
-    'Docker', 'Kubernetes', 'Redis', 'GraphQL', 'Java', 'Spring Boot', 'HTML', 'CSS', 'RxJS', 'PrimeNG', 'Redux'
-  ];
-  const skillSource = (skillLine + '\n' + text).toLowerCase();
-  const skills = commonSkills.filter(s => skillSource.includes(s.toLowerCase()));
+  const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(text, title);
+  const roleClassification = classifyRole(title, text);
+  const mandatoryCheck = checkMandatoryRequirements({ experience, raw: text });
 
-  return { title, company, location, experience, salary, email, url, skills, raw: text };
+  return {
+    title,
+    company,
+    location,
+    experience,
+    salary,
+    email,
+    url,
+    skills: allSkills,
+    requiredSkills,
+    preferredSkills,
+    unmetRequirements: mandatoryCheck.unmetRequirements,
+    roleClassification: roleClassification.category,
+    roleLabel: roleClassification.label,
+    raw: text
+  };
 }
 
 function scoreProfiles(job) {
-  const text = `${job.title} ${job.raw} ${(job.skills || []).join(' ')}`.toLowerCase();
-  return PROFILES.map(p => {
-    const matched = p.keywords.filter(k => text.includes(k.toLowerCase()));
-    let score = Math.round((matched.length / Math.max(p.keywords.length * 0.36, 4)) * 100);
-
-    if (p.id === 'react' && /react developer|frontend|front-end/i.test(job.title)) score += 18;
-    if (p.id === 'nodejs' && /node|backend|back-end|api developer/i.test(job.title)) score += 18;
-    if (p.id === 'angular' && /angular/i.test(job.title)) score += 22;
-    if (p.id === 'fullstack' && /full.?stack|mern|mean/i.test(job.title)) score += 22;
-
-    score = Math.min(99, score);
-    return {
-      id: p.id,
-      name: p.name,
-      resumeFile: p.resumeFile,
-      displayName: p.displayName,
-      score,
-      matched: [...new Set(matched)]
-    };
-  }).sort((a, b) => b.score - a.score);
+  return scoreProfilesAdvanced(job);
 }
 
 function buildEmail(job, profile, userName) {
   const applicant = userName || cleanText(process.env.USER_FULL_NAME) || 'Applicant';
   const company = job.company ? ` at ${job.company}` : '';
   const role = job.title || 'the advertised position';
-  const matched = profile.matched || [];
-  const skillSentence = matched.length
-    ? `My background includes work with ${matched.slice(0, 6).join(', ')}, which aligns with several of the requirements listed for this role.`
+  
+  const matchedReq = profile.breakdown?.requiredSkills?.matched || [];
+  const matchedPref = profile.breakdown?.preferredSkills?.matched || [];
+  const allMatched = [...new Set([...matchedReq, ...matchedPref])];
+
+  const skillSentence = allMatched.length
+    ? `My background includes dedicated work with ${allMatched.slice(0, 6).join(', ')}, which directly aligns with the core requirements listed for this position.`
     : `My experience in full-stack web application development aligns with the general requirements of this role.`;
 
   const subject = `Application for ${role} – ${applicant}`;
