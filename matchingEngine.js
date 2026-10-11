@@ -408,6 +408,145 @@ function scoreProfilesAdvanced(job) {
   }).sort((a, b) => b.score - a.score);
 }
 
+// 6. Job Description Quality Validation & Parameter Verification
+function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
+  const text = String(rawText || '').trim();
+  const warnings = [];
+
+  // Minimum length check
+  if (!text || text.length < 35) {
+    return {
+      isValid: false,
+      error: 'Job description is too short (minimum 35 characters required). Please paste a complete job posting.',
+      warnings: [],
+      checks: { qualityScore: 0, isRelevant: false }
+    };
+  }
+
+  // Job and tech indicator keywords
+  const jobKeywords = /\b(?:hiring|job|opening|vacancy|role|position|developer|engineer|programmer|frontend|front-end|backend|back-end|full\s*stack|fullstack|software|intern|requirements?|responsibilities|experience|exp|skills?|stack|salary|ctc|apply|send\s*resume|send\s*cv|email|remote|hybrid|onsite|urgent|looking\s*for)\b/i;
+  const techKeywords = /\b(?:node(?:\.?js)?|react(?:\.?js)?|angular|javascript|typescript|python|java|html|css|express|mongodb|sql|postgres|aws|docker|git|api|rest)\b/i;
+
+  const hasJobKeyword = jobKeywords.test(text);
+  const hasTechKeyword = techKeywords.test(text);
+
+  if (!hasJobKeyword && !hasTechKeyword) {
+    return {
+      isValid: false,
+      error: 'The pasted text does not appear to be a relevant tech job description. Please provide a post with role details, skills, or job requirements.',
+      warnings: [],
+      checks: { qualityScore: 10, isRelevant: false }
+    };
+  }
+
+  // Check detected parameters
+  const title = parsed.title || '';
+  const company = parsed.company || '';
+  const email = parsed.email || '';
+  const skills = parsed.skills || [];
+  const experience = parsed.experience || '';
+  const url = parsed.url || sourceUrl || '';
+
+  if (!title || title.length < 3) {
+    warnings.push('Job title could not be identified automatically.');
+  }
+
+  if (!company) {
+    warnings.push('Company name not detected (will use generic greeting).');
+  }
+
+  if (!email && !url) {
+    warnings.push('Recruiter email not detected and no application link provided.');
+  } else if (!email) {
+    warnings.push('Recruiter email not detected (application link is present).');
+  }
+
+  if (!skills || skills.length === 0) {
+    warnings.push('No recognized tech skills detected.');
+  }
+
+  if (!experience) {
+    warnings.push('Experience requirement not specified.');
+  }
+
+  // Quality score formula
+  let qualityScore = 30;
+  if (title) qualityScore += 20;
+  if (company) qualityScore += 15;
+  if (skills.length > 0) qualityScore += 15;
+  if (email || url) qualityScore += 10;
+  if (experience) qualityScore += 10;
+
+  return {
+    isValid: true,
+    error: null,
+    warnings,
+    checks: {
+      hasTitle: Boolean(title),
+      hasCompany: Boolean(company),
+      hasSkills: skills.length > 0,
+      hasExperience: Boolean(experience),
+      hasEmail: Boolean(email),
+      hasUrl: Boolean(url),
+      isRelevant: true,
+      qualityScore: Math.min(qualityScore, 100)
+    }
+  };
+}
+
+// 7. Role-Specific Professional Email Templates
+function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}) {
+  const applicant = userSettings.name || process.env.USER_FULL_NAME || 'Lokesh Khankari';
+  const phone = userSettings.phone || process.env.USER_PHONE || '+91 98765 43210';
+  const linkedin = userSettings.linkedin || process.env.USER_LINKEDIN || 'https://linkedin.com/in/lokesh-khankari';
+  const portfolio = userSettings.portfolio || process.env.USER_PORTFOLIO || 'https://github.com/lokeshkhankari';
+
+  const roleTitle = job.title || 'Developer';
+  const companyGreeting = job.company ? ` at ${job.company}` : ' with your team';
+  const profileId = rankingProfile.id || job.selectedProfileId || 'fullstack';
+
+  // Matched skill sentence construction
+  const matchedReq = rankingProfile.breakdown?.requiredSkills?.matched || [];
+  const matchedPref = rankingProfile.breakdown?.preferredSkills?.matched || [];
+  const allMatched = [...new Set([...matchedReq, ...matchedPref])];
+  const skillsSentence = allMatched.length
+    ? ` Specifically, my hands-on background with ${allMatched.slice(0, 5).join(', ')} directly aligns with the core requirements outlined in your job posting.`
+    : '';
+
+  const subject = `Application for ${roleTitle} – ${applicant}`;
+
+  const contactBlock = [
+    `Best regards,`,
+    `${applicant}`,
+    phone ? `Phone: ${phone}` : '',
+    linkedin ? `LinkedIn: ${linkedin}` : '',
+    portfolio ? `Portfolio: ${portfolio}` : ''
+  ].filter(Boolean).join('\n');
+
+  let body = '';
+
+  switch (profileId) {
+    case 'nodejs':
+      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Software Developer with professional experience building and maintaining production web applications using Node.js, Express.js, MongoDB, REST APIs, and modern backend architectures. My experience includes backend API development, authentication, database integration, and application deployment.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my relevant skills and experience could be a good fit for your team.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your organization.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
+      break;
+
+    case 'react':
+      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Frontend Developer specializing in React.js, Next.js, Redux, and modern JavaScript/TypeScript. My experience includes architecting responsive single-page applications, modular UI component libraries, client-side state management, and seamless REST API integrations.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my frontend engineering background aligns strongly with your technical needs.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your team.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
+      break;
+
+    case 'angular':
+      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Frontend Developer with focused experience building enterprise-grade web applications using Angular, TypeScript, RxJS, and PrimeNG. My work spans reactive forms, route guards, modular standalone components, state management, and optimized UI rendering.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my hands-on Angular expertise makes me a strong candidate for this role.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your team.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
+      break;
+
+    case 'fullstack':
+    default:
+      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Full Stack Developer with end-to-end experience building and maintaining production web applications across Node.js, Express.js, MongoDB, and modern frontend frameworks (React & Angular). My experience bridges robust backend microservices/REST APIs, database optimization, and responsive user interfaces.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my full-stack engineering background fits your project requirements well.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your organization.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
+      break;
+  }
+
+  return { subject, body };
+}
+
 module.exports = {
   CANONICAL_SKILLS,
   PROFILES,
@@ -415,5 +554,8 @@ module.exports = {
   separateRequiredAndPreferredSkills,
   classifyRole,
   checkMandatoryRequirements,
-  scoreProfilesAdvanced
+  scoreProfilesAdvanced,
+  validateJobDescription,
+  buildRoleSpecificEmail
 };
+

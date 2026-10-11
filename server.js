@@ -102,7 +102,9 @@ const {
   scoreProfilesAdvanced,
   separateRequiredAndPreferredSkills,
   classifyRole,
-  checkMandatoryRequirements
+  checkMandatoryRequirements,
+  validateJobDescription,
+  buildRoleSpecificEmail
 } = require('./matchingEngine');
 
 // Lazy DB init for Vercel serverless — runs once per cold start, not per request
@@ -218,22 +220,14 @@ function scoreProfiles(job) {
 }
 
 function buildEmail(job, profile, userName) {
-  const applicant = userName || cleanText(process.env.USER_FULL_NAME) || 'Applicant';
-  const company = job.company ? ` at ${job.company}` : '';
-  const role = job.title || 'the advertised position';
-  
-  const matchedReq = profile.breakdown?.requiredSkills?.matched || [];
-  const matchedPref = profile.breakdown?.preferredSkills?.matched || [];
-  const allMatched = [...new Set([...matchedReq, ...matchedPref])];
-
-  const skillSentence = allMatched.length
-    ? `My background includes dedicated work with ${allMatched.slice(0, 6).join(', ')}, which directly aligns with the core requirements listed for this position.`
-    : `My experience in full-stack web application development aligns with the general requirements of this role.`;
-
-  const subject = `Application for ${role} – ${applicant}`;
-  const body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${role} position${company}.\n\nI am a software developer with professional experience building and maintaining production web applications. ${skillSentence} I would welcome the opportunity to discuss how my skills and experience could contribute to your team.\n\nPlease find my resume attached for your consideration. Thank you for your time.\n\nRegards,\n${applicant}`;
-
-  return { subject, body };
+  loadEnvironment();
+  const userSettings = {
+    name: userName || cleanText(process.env.USER_FULL_NAME) || 'Lokesh Khankari',
+    phone: cleanText(process.env.USER_PHONE) || '+91 98765 43210',
+    linkedin: cleanText(process.env.USER_LINKEDIN) || 'https://linkedin.com/in/lokesh-khankari',
+    portfolio: cleanText(process.env.USER_PORTFOLIO) || 'https://github.com/lokeshkhankari'
+  };
+  return buildRoleSpecificEmail(job, profile, userSettings);
 }
 
 function makeId() {
@@ -242,15 +236,29 @@ function makeId() {
 
 async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
   const parsed = parseJob(raw);
+  const validation = validateJobDescription(raw, sourceUrl, parsed);
+
+  if (!validation.isValid) {
+    const err = new Error(validation.error);
+    err.validation = validation;
+    throw err;
+  }
+
   const ranking = scoreProfiles(parsed);
   const chosen = ranking[0];
   const profile = PROFILES.find(p => p.id === chosen.id) || PROFILES[0];
-  const email = buildEmail({ ...parsed, raw }, chosen);
+  const email = buildEmail(parsed, chosen);
 
   const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${(parsed.url || sourceUrl).toLowerCase()}`;
 
   const existing = await db.findExistingJob(fingerprint);
-  if (existing) return { ...existing, duplicate: true };
+  if (existing) {
+    return {
+      ...existing,
+      duplicate: true,
+      warnings: ['Duplicate job: An identical posting exists in your pipeline.']
+    };
+  }
 
   const job = {
     id: makeId(),
@@ -265,7 +273,9 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
     emailDraft: email,
     recipient: parsed.email || '',
     status: 'Needs review',
-    fingerprint
+    fingerprint,
+    validationWarnings: validation.warnings || [],
+    qualityScore: validation.checks?.qualityScore || 50
   };
 
   return await db.saveJob(job);
@@ -422,16 +432,57 @@ app.get('/api/scheduled', async (_req, res) => {
   }
 });
 
+app.post('/api/validate', requireAuth, async (req, res) => {
+  const raw = cleanText(req.body?.text);
+  const sourceUrl = cleanText(req.body?.sourceUrl);
+
+  const parsed = parseJob(raw);
+  const validation = validateJobDescription(raw, sourceUrl, parsed);
+
+  if (!validation.isValid) {
+    return res.status(400).json({
+      isValid: false,
+      error: validation.error,
+      checks: validation.checks,
+      warnings: validation.warnings
+    });
+  }
+
+  const ranking = scoreProfiles(parsed);
+  const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${(parsed.url || sourceUrl).toLowerCase()}`;
+  const existing = await db.findExistingJob(fingerprint);
+
+  if (existing) {
+    validation.warnings.unshift('⚠️ Warning: A matching job is already present in your pipeline.');
+  }
+
+  const bestProfile = ranking[0];
+  const emailDraft = buildEmail(parsed, bestProfile);
+
+  res.json({
+    isValid: true,
+    error: null,
+    warnings: validation.warnings,
+    checks: validation.checks,
+    parsed,
+    ranking,
+    recommendedProfile: bestProfile,
+    emailDraft,
+    isDuplicate: Boolean(existing),
+    existingJobId: existing?.id || null
+  });
+});
+
 app.post('/api/analyze', requireAuth, async (req, res) => {
   const raw = cleanText(req.body?.text);
-  if (raw.length < 10) {
+  if (!raw || raw.length < 10) {
     return res.status(400).json({ error: 'Please paste a job post with at least a few details.' });
   }
   try {
     const job = await analyzeAndSave(raw, 'manual', cleanText(req.body?.sourceUrl));
     res.json(job);
   } catch (e) {
-    res.status(500).json({ error: e.message || 'Failed to analyze job post.' });
+    res.status(400).json({ error: e.message || 'Failed to analyze job post.' });
   }
 });
 
@@ -563,6 +614,89 @@ app.post('/api/jobs/:id/status', requireAuth, async (req, res) => {
     }
     const updated = await db.saveJob(job);
     res.json(updated);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Edit / Update Job Details
+app.put('/api/jobs/:id', requireAuth, async (req, res) => {
+  try {
+    const job = await db.getJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+
+    const b = req.body || {};
+    job.parsed = job.parsed || {};
+
+    if (b.title !== undefined) job.parsed.title = cleanText(b.title);
+    if (b.company !== undefined) job.parsed.company = cleanText(b.company);
+    if (b.location !== undefined) job.parsed.location = cleanText(b.location);
+    if (b.experience !== undefined) job.parsed.experience = cleanText(b.experience);
+    if (b.salary !== undefined) job.parsed.salary = cleanText(b.salary);
+    if (b.email !== undefined) {
+      job.parsed.email = cleanText(b.email);
+      job.recipient = cleanText(b.email) || job.recipient;
+    }
+    if (b.recipient !== undefined) job.recipient = cleanText(b.recipient);
+    if (b.url !== undefined) job.parsed.url = cleanText(b.url);
+    if (Array.isArray(b.skills)) job.parsed.skills = b.skills;
+    if (b.status !== undefined) job.status = b.status;
+
+    // Re-score based on updated title/skills/experience
+    const newRanking = scoreProfiles(job.parsed);
+    job.ranking = newRanking;
+
+    // Refresh active profile & email draft with role-specific template
+    const chosenProfile = newRanking.find(p => p.id === job.selectedProfileId) || newRanking[0];
+    job.selectedProfileId = chosenProfile.id;
+    job.selectedResumeFile = chosenProfile.resumeFile;
+    job.emailDraft = buildEmail(job.parsed, chosenProfile);
+
+    // Update fingerprint
+    job.fingerprint = `${(job.parsed.title || '').toLowerCase()}|${(job.parsed.company || '').toLowerCase()}|${(job.parsed.url || job.sourceUrl || '').toLowerCase()}`;
+
+    const saved = await db.saveJob(job);
+    res.json(saved);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Delete Job from MongoDB / local storage
+app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
+  try {
+    const job = await db.getJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+
+    await db.deleteJob(req.params.id);
+    res.json({ ok: true, message: 'Job deleted successfully.', deletedId: req.params.id });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Dynamic Role-Specific Email Generator for Chosen Profile
+app.post('/api/jobs/:id/generate-email', requireAuth, async (req, res) => {
+  try {
+    const job = await db.getJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+
+    const targetProfileId = cleanText(req.body.profileId) || job.selectedProfileId;
+    const profile = PROFILES.find(p => p.id === targetProfileId) || PROFILES[0];
+    const rankingProfile = (job.ranking || []).find(r => r.id === profile.id) || {
+      id: profile.id,
+      breakdown: { requiredSkills: { matched: [] }, preferredSkills: { matched: [] } }
+    };
+
+    const email = buildEmail(job.parsed, rankingProfile);
+    res.json({
+      profileId: profile.id,
+      profileName: profile.name,
+      resumeFile: profile.resumeFile,
+      displayName: profile.displayName,
+      subject: email.subject,
+      body: email.body
+    });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

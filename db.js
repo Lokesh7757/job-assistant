@@ -247,6 +247,24 @@ const db = {
       local.telegramOffset = offset;
       writeLocalData(local);
     }
+  },
+
+  async deleteJob(id) {
+    if (isMongoConnected) {
+      const query = mongoose.Types.ObjectId.isValid(id)
+        ? { $or: [{ jobId: id }, { _id: id }] }
+        : { jobId: id };
+      const res = await Job.findOneAndDelete(query).lean();
+      return !!res;
+    }
+    const local = readLocalData();
+    const initialLen = local.jobs.length;
+    local.jobs = local.jobs.filter(j => j.id !== id && j.jobId !== id);
+    if (local.jobs.length !== initialLen) {
+      writeLocalData(local);
+      return true;
+    }
+    return false;
   }
 };
 

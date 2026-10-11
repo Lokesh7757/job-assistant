@@ -246,6 +246,11 @@ function renderJobFeed() {
     let statusClass = 'review';
     if (j.status === 'Scheduled') statusClass = 'scheduled';
     if (j.status === 'Email sent') statusClass = 'sent';
+    if (j.status === 'Not relevant') statusClass = 'not-relevant';
+
+    const warningsHtml = (j.validationWarnings && j.validationWarnings.length)
+      ? `<div class="validation-warnings-list" style="margin-top:8px; margin-bottom:8px; padding:6px 10px;">${j.validationWarnings.map(w => `<div class="warning-item" style="font-size:11px;">⚠️ ${escapeHtml(w)}</div>`).join('')}</div>`
+      : '';
 
     return `
       <article class="job-card" data-job-id="${escapeHtml(j.id)}">
@@ -266,6 +271,7 @@ function renderJobFeed() {
         </div>
 
         ${unmetHtml}
+        ${warningsHtml}
         <div class="skill-pills">${skillsHtml}</div>
         ${explanationHtml}
         <div class="profiles-ranking-strip">${rankingHtml}</div>
@@ -280,7 +286,10 @@ function renderJobFeed() {
             <button class="btn-primary" onclick="openEmailModal('${j.id}')">
               <span>${j.status === 'Scheduled' ? 'Edit / Reschedule' : 'Prepare & Send / Schedule'}</span>
             </button>
+            <button class="btn-secondary" onclick="openEditModal('${j.id}')" title="Edit extracted job fields">✏️ Edit</button>
             <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
+            ${j.status !== 'Not relevant' ? `<button class="btn-muted" onclick="updateJobStatus('${j.id}', 'Not relevant')" title="Exclude from active pipeline">🚫 Not Relevant</button>` : `<button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Needs review')">Restore</button>`}
+            <button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>
             ${j.sourceUrl ? `<a href="${escapeHtml(j.sourceUrl)}" target="_blank" rel="noreferrer" class="btn-text">Source ↗</a>` : ''}
           </div>
         </div>
@@ -415,7 +424,109 @@ function renderSettingsView(health) {
   `).join('');
 }
 
-// QUICK ANALYZE HANDLER
+// VALIDATION & PREVIEW HANDLERS
+let currentValidationResult = null;
+
+$('validateBtn')?.addEventListener('click', async () => {
+  const errBox = $('quickError');
+  errBox.classList.add('hidden');
+  errBox.textContent = '';
+
+  const text = $('jobText').value.trim();
+  if (!text || text.length < 15) {
+    errBox.textContent = 'Please paste a job description first (minimum 35 characters).';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  $('validateBtn').disabled = true;
+  $('validateBtn').innerHTML = '<span>Validating...</span>';
+
+  try {
+    const res = await api('/api/validate', {
+      method: 'POST',
+      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim() })
+    });
+
+    currentValidationResult = { text, sourceUrl: $('sourceUrl').value.trim(), ...res };
+    renderValidationPreview(res);
+  } catch (err) {
+    $('validationPreview').classList.add('hidden');
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    $('validateBtn').disabled = false;
+    $('validateBtn').innerHTML = '<span>🔍 Validate & Review</span>';
+  }
+});
+
+function renderValidationPreview(val) {
+  const p = val.parsed || {};
+  const box = $('validationPreview');
+  box.classList.remove('hidden');
+
+  $('valParamTitle').textContent = p.title || '(Title not detected)';
+  $('valParamCompany').textContent = p.company || '(Company not detected)';
+  $('valParamExp').textContent = p.experience || '(Exp not stated)';
+  $('valParamContact').textContent = p.email || (p.url ? 'Link only' : '(No contact/link)');
+  $('valParamLoc').textContent = p.location || '(Location not stated)';
+  
+  const topProfile = val.ranking?.[0];
+  $('valParamMatch').textContent = topProfile ? `${topProfile.name} (${topProfile.score}%)` : '—';
+
+  $('validationQualityBadge').textContent = `Quality: ${val.checks?.qualityScore || 50}%`;
+
+  const skillsContainer = $('valSkillsContainer');
+  const reqSkills = (p.requiredSkills || []).map(s => `<span class="skill-pill required-matched">Req: ${escapeHtml(s)}</span>`).join(' ');
+  const prefSkills = (p.preferredSkills || []).map(s => `<span class="skill-pill preferred-matched">Pref: ${escapeHtml(s)}</span>`).join(' ');
+  const genSkills = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join(' ');
+  skillsContainer.innerHTML = (reqSkills || prefSkills) ? `${reqSkills} ${prefSkills}` : genSkills || '<span style="color:var(--text-muted); font-size:12px;">No skills detected</span>';
+
+  const warningsList = $('valWarningsList');
+  if (val.warnings && val.warnings.length) {
+    warningsList.classList.remove('hidden');
+    warningsList.innerHTML = val.warnings.map(w => `<div class="warning-item">⚠️ ${escapeHtml(w)}</div>`).join('');
+  } else {
+    warningsList.classList.add('hidden');
+    warningsList.innerHTML = '';
+  }
+
+  $('valSuccessBanner').classList.toggle('hidden', Boolean(val.warnings && val.warnings.length));
+}
+
+$('closeValidationBtn')?.addEventListener('click', () => {
+  $('validationPreview').classList.add('hidden');
+});
+$('discardValidationBtn')?.addEventListener('click', () => {
+  $('validationPreview').classList.add('hidden');
+  $('jobText').value = '';
+  $('sourceUrl').value = '';
+});
+
+$('approveValidationBtn')?.addEventListener('click', async () => {
+  if (!currentValidationResult) return;
+  $('approveValidationBtn').disabled = true;
+  try {
+    const job = await api('/api/analyze', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: currentValidationResult.text,
+        sourceUrl: currentValidationResult.sourceUrl
+      })
+    });
+    $('validationPreview').classList.add('hidden');
+    $('jobText').value = '';
+    $('sourceUrl').value = '';
+    await refresh();
+    openEmailModal(job.id);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    $('approveValidationBtn').disabled = false;
+  }
+});
+
+// QUICK ANALYZE HANDLER (Direct Save & Email)
 $('analyzeBtn').addEventListener('click', async () => {
   const errBox = $('quickError');
   errBox.classList.add('hidden');
@@ -429,7 +540,7 @@ $('analyzeBtn').addEventListener('click', async () => {
   }
 
   $('analyzeBtn').disabled = true;
-  $('analyzeBtn').innerHTML = '<span>Analyzing & Matching...</span>';
+  $('analyzeBtn').innerHTML = '<span>Validating & Saving...</span>';
 
   try {
     const job = await api('/api/analyze', {
@@ -449,7 +560,7 @@ $('analyzeBtn').addEventListener('click', async () => {
     errBox.classList.remove('hidden');
   } finally {
     $('analyzeBtn').disabled = false;
-    $('analyzeBtn').innerHTML = '<span>⚡ Analyze & Prepare Email</span>';
+    $('analyzeBtn').innerHTML = '<span>⚡ Direct Save & Email</span>';
   }
 });
 
@@ -498,23 +609,23 @@ function setAttachmentLabel() {
   $('attachmentName').textContent = match?.displayName || 'Resume PDF';
 }
 
-$('profileSelect').addEventListener('change', () => {
+// DYNAMIC ROLE-SPECIFIC EMAIL GENERATOR ON PROFILE CHANGE
+$('profileSelect').addEventListener('change', async () => {
   setAttachmentLabel();
   const j = jobs.find(x => x.id === currentJobId);
   if (!j) return;
 
   const targetId = $('profileSelect').value;
-  const ranking = (j.ranking || []).find(r => r.id === targetId) || { matched: [] };
-  const matched = ranking.matched || [];
-  const company = j.parsed?.company ? ` at ${j.parsed.company}` : '';
-  const title = j.parsed?.title || 'the advertised position';
-
-  const skillSentence = matched.length
-    ? `My background includes work with ${matched.slice(0, 6).join(', ')}, which aligns with several of the requirements listed for this role.`
-    : `My experience in full-stack web application development aligns with the general requirements of this role.`;
-
-  $('emailSubject').value = `Application for ${title} – ${applicantName}`;
-  $('emailBody').value = `Dear Hiring Team,\n\nI am writing to express my interest in the ${title} position${company}.\n\nI am a software developer with professional experience building and maintaining production web applications. ${skillSentence} I would welcome the opportunity to discuss how my skills and experience could contribute to your team.\n\nPlease find my resume attached for your consideration. Thank you for your time.\n\nRegards,\n${applicantName}`;
+  try {
+    const res = await api(`/api/jobs/${currentJobId}/generate-email`, {
+      method: 'POST',
+      body: JSON.stringify({ profileId: targetId })
+    });
+    if (res.subject) $('emailSubject').value = res.subject;
+    if (res.body) $('emailBody').value = res.body;
+  } catch (err) {
+    console.error('Role email generation error:', err);
+  }
 });
 
 // Scheduling Mode Toggle
@@ -666,6 +777,75 @@ window.cancelSchedule = async id => {
   if (!confirm('Are you sure you want to cancel this scheduled email?')) return;
   try {
     await api(`/api/jobs/${id}/cancel-schedule`, { method: 'POST' });
+    await refresh();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+// EDIT MODAL ACTIONS
+window.openEditModal = id => {
+  const j = jobs.find(x => x.id === id);
+  if (!j) return;
+  const p = j.parsed || {};
+  $('editJobId').value = j.id;
+  $('editTitle').value = p.title || '';
+  $('editCompany').value = p.company || '';
+  $('editLocation').value = p.location || '';
+  $('editExperience').value = p.experience || '';
+  $('editEmail').value = p.email || j.recipient || '';
+  $('editUrl').value = p.url || j.sourceUrl || '';
+  $('editSkills').value = (p.skills || []).join(', ');
+  $('editModalError').classList.add('hidden');
+  $('editModal').classList.remove('hidden');
+};
+
+function closeEditModal() {
+  $('editModal').classList.add('hidden');
+}
+
+$('closeEditModal')?.addEventListener('click', closeEditModal);
+$('cancelEdit')?.addEventListener('click', closeEditModal);
+
+$('saveEditBtn')?.addEventListener('click', async () => {
+  const id = $('editJobId').value;
+  const title = $('editTitle').value.trim();
+  const company = $('editCompany').value.trim();
+  const location = $('editLocation').value.trim();
+  const experience = $('editExperience').value.trim();
+  const email = $('editEmail').value.trim();
+  const url = $('editUrl').value.trim();
+  const skills = $('editSkills').value.split(',').map(s => s.trim()).filter(Boolean);
+
+  $('saveEditBtn').disabled = true;
+  try {
+    await api(`/api/jobs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ title, company, location, experience, email, url, skills })
+    });
+    closeEditModal();
+    await refresh();
+  } catch (err) {
+    $('editModalError').textContent = err.message;
+    $('editModalError').classList.remove('hidden');
+  } finally {
+    $('saveEditBtn').disabled = false;
+  }
+});
+
+// DELETE JOB ACTION
+window.deleteJob = async id => {
+  const j = jobs.find(x => x.id === id);
+  const title = j?.parsed?.title || 'this job';
+  const isScheduled = j?.status === 'Scheduled';
+  const confirmMsg = isScheduled
+    ? `Are you sure you want to permanently delete "${title}"? This will also cancel its pending scheduled email dispatch.`
+    : `Are you sure you want to permanently delete "${title}"?`;
+
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    await api(`/api/jobs/${id}`, { method: 'DELETE' });
     await refresh();
   } catch (err) {
     alert(err.message);

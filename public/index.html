@@ -108,11 +108,70 @@
 
         <div class="form-row">
           <input id="sourceUrl" placeholder="Original post URL or Telegram link (optional)">
-          <button id="analyzeBtn" class="btn-primary">
-            <span>⚡ Analyze & Prepare Email</span>
-          </button>
+          <div style="display:flex; gap:8px;">
+            <button id="validateBtn" type="button" class="btn-secondary">
+              <span>🔍 Validate & Review</span>
+            </button>
+            <button id="analyzeBtn" type="button" class="btn-primary">
+              <span>⚡ Direct Save & Email</span>
+            </button>
+          </div>
         </div>
         <div id="quickError" class="error-banner hidden"></div>
+
+        <!-- Interactive Validation Preview Card -->
+        <div id="validationPreview" class="validation-card hidden">
+          <div class="validation-header">
+            <div class="validation-title">
+              <span id="validationStatusIcon">✅</span>
+              <span id="validationTitleText">Job Validation Review</span>
+              <span class="quality-badge" id="validationQualityBadge">Quality: 85%</span>
+            </div>
+            <button type="button" class="btn-text" id="closeValidationBtn" style="font-size:16px;">✕</button>
+          </div>
+
+          <div class="validation-grid">
+            <div class="validation-param">
+              <div class="validation-param-label">Job Title</div>
+              <div class="validation-param-val" id="valParamTitle">—</div>
+            </div>
+            <div class="validation-param">
+              <div class="validation-param-label">Company Name</div>
+              <div class="validation-param-val" id="valParamCompany">—</div>
+            </div>
+            <div class="validation-param">
+              <div class="validation-param-label">Experience</div>
+              <div class="validation-param-val" id="valParamExp">—</div>
+            </div>
+            <div class="validation-param">
+              <div class="validation-param-label">Recruiter Contact</div>
+              <div class="validation-param-val" id="valParamContact">—</div>
+            </div>
+            <div class="validation-param">
+              <div class="validation-param-label">Location</div>
+              <div class="validation-param-val" id="valParamLoc">—</div>
+            </div>
+            <div class="validation-param">
+              <div class="validation-param-label">Top Profile Match</div>
+              <div class="validation-param-val" id="valParamMatch">—</div>
+            </div>
+          </div>
+
+          <div id="valSkillsContainer" style="margin-bottom:12px;"></div>
+
+          <div id="valSuccessBanner" class="validation-success-banner hidden">
+            <span>✓</span> <span>Job description appears valid and relevant.</span>
+          </div>
+
+          <div id="valWarningsList" class="validation-warnings-list hidden"></div>
+
+          <div class="validation-actions">
+            <button type="button" class="btn-muted" id="discardValidationBtn">Discard</button>
+            <button type="button" class="btn-primary" id="approveValidationBtn">
+              <span>✅ Approve & Add to Pipeline</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Activity Split: Recent Jobs & Recent Sent -->
@@ -152,6 +211,7 @@
               <option value="Saved">Saved</option>
               <option value="Scheduled">Scheduled</option>
               <option value="Email sent">Email Sent</option>
+              <option value="Not relevant">Not Relevant</option>
             </select>
           </div>
 
@@ -318,6 +378,67 @@
         <button class="btn-primary" id="actionBtn">
           <span id="actionBtnText">Send Email with Gmail</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EDIT JOB MODAL -->
+  <div id="editModal" class="modal-overlay hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div>
+          <h2>Edit Job Details</h2>
+          <div class="modal-subtitle">Update extracted fields and re-run CV matching</div>
+        </div>
+        <button class="btn-close" id="closeEditModal" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <input type="hidden" id="editJobId">
+        <div class="modal-row">
+          <label>
+            <span>Job Title</span>
+            <input id="editTitle" type="text" placeholder="e.g. Node.js Developer">
+          </label>
+          <label>
+            <span>Company Name</span>
+            <input id="editCompany" type="text" placeholder="e.g. Innovate Labs">
+          </label>
+        </div>
+
+        <div class="modal-row">
+          <label>
+            <span>Location</span>
+            <input id="editLocation" type="text" placeholder="e.g. Remote / Bangalore">
+          </label>
+          <label>
+            <span>Experience</span>
+            <input id="editExperience" type="text" placeholder="e.g. 2-4 years">
+          </label>
+        </div>
+
+        <div class="modal-row">
+          <label>
+            <span>Recruiter Email</span>
+            <input id="editEmail" type="email" placeholder="e.g. hr@company.com">
+          </label>
+          <label>
+            <span>Source / Job URL</span>
+            <input id="editUrl" type="text" placeholder="https://...">
+          </label>
+        </div>
+
+        <label>
+          <span>Recognized Skills (comma-separated)</span>
+          <input id="editSkills" type="text" placeholder="Node.js, Express, MongoDB, REST APIs">
+        </label>
+
+        <div id="editModalError" class="error-banner hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn-secondary" id="cancelEdit">Cancel</button>
+        <button class="btn-primary" id="saveEditBtn">Save & Recalculate Match</button>
       </div>
     </div>
   </div>

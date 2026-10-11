@@ -151,6 +151,55 @@ test('10. Word boundary check -> "reactive" does not trigger "React"', () => {
   assert.strictEqual(skills.includes('React'), false, 'Word "reactive" must NOT trigger canonical skill "React"');
 });
 
+// TEST 11: Validation rejects empty, short, or non-job text
+test('11. Validation blocks non-job or too-short input', () => {
+  const { validateJobDescription } = require('./matchingEngine');
+  const r1 = validateJobDescription('hello');
+  assert.strictEqual(r1.isValid, false, 'Expected short text to be rejected');
+  assert.ok(r1.error.includes('too short'), 'Expected length error message');
+
+  const r2 = validateJobDescription('Today was a great sunny day and we went to the beach with some friends.');
+  assert.strictEqual(r2.isValid, false, 'Expected non-job text to be rejected');
+  assert.ok(r2.error.includes('does not appear to be a relevant tech job'), 'Expected irrelevance error');
+});
+
+// TEST 12: Validation generates warnings for missing email / company without blocking
+test('12. Validation allows valid job but warns about missing email/company', () => {
+  const { validateJobDescription } = require('./matchingEngine');
+  const validText = 'Hiring Senior Backend Engineer. Required skills: Node.js, Express, MongoDB. Experience: 3 years.';
+  const r = validateJobDescription(validText, '', {
+    title: 'Senior Backend Engineer',
+    skills: ['Node.js', 'Express', 'MongoDB'],
+    experience: '3 years'
+  });
+  assert.strictEqual(r.isValid, true, 'Valid job must pass validation');
+  assert.ok(r.warnings.some(w => w.includes('Company name not detected')), 'Expected missing company warning');
+  assert.ok(r.warnings.some(w => w.includes('Recruiter email not detected')), 'Expected missing email warning');
+  assert.ok(r.checks.qualityScore >= 60, `Expected good quality score, got ${r.checks.qualityScore}`);
+});
+
+// TEST 13: Role-specific email templates generate customized content for each profile
+test('13. Role-specific email templates customize text per profile persona', () => {
+  const { buildRoleSpecificEmail } = require('./matchingEngine');
+  const job = { title: 'Node.js Developer', company: 'TechCorp' };
+  const mockRanking = {
+    id: 'nodejs',
+    breakdown: { requiredSkills: { matched: ['Node.js', 'Express'] } }
+  };
+  const nodeEmail = buildRoleSpecificEmail(job, mockRanking, { name: 'Lokesh Khankari' });
+  assert.ok(nodeEmail.body.includes('Node.js, Express.js, MongoDB'), 'Node email should highlight backend stack');
+  assert.ok(nodeEmail.body.includes('TechCorp'), 'Should mention company name');
+  assert.ok(nodeEmail.subject.includes('Node.js Developer'), 'Should mention job title in subject');
+
+  // React profile
+  const reactEmail = buildRoleSpecificEmail(job, { id: 'react', breakdown: { requiredSkills: { matched: ['React'] } } }, { name: 'Lokesh Khankari' });
+  assert.ok(reactEmail.body.includes('React.js, Next.js, Redux'), 'React email should highlight React stack');
+
+  // Angular profile
+  const angularEmail = buildRoleSpecificEmail(job, { id: 'angular', breakdown: { requiredSkills: { matched: ['Angular'] } } }, { name: 'Lokesh Khankari' });
+  assert.ok(angularEmail.body.includes('Angular, TypeScript, RxJS'), 'Angular email should highlight Angular stack');
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');
