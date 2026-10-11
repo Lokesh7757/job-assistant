@@ -1,0 +1,665 @@
+let jobs = [];
+let scheduledJobs = [];
+let applications = [];
+let profilesList = [];
+let applicantName = 'Applicant';
+let currentTab = 'dashboard';
+let sendMode = 'now'; // 'now' or 'schedule'
+let currentJobId = null;
+
+const $ = id => document.getElementById(id);
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// API Client
+async function api(url, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...options.headers };
+  const r = await fetch(url, { ...options, headers });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    throw new Error(data.error || 'Request failed');
+  }
+  return data;
+}
+
+// Navigation & Tab Switching
+window.switchTab = tabId => {
+  currentTab = tabId;
+  document.querySelectorAll('.nav-tab').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === tabId);
+  });
+  document.querySelectorAll('.tab-view').forEach(v => {
+    v.classList.toggle('active', v.id === `view-${tabId}`);
+  });
+  if (tabId === 'feed') renderJobFeed();
+  if (tabId === 'scheduled') renderScheduledQueue();
+  if (tabId === 'applications') renderApplicationsTable();
+};
+
+document.querySelectorAll('.nav-tab').forEach(btn => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+// Refresh All Data
+async function refresh() {
+  try {
+    const [health, profiles, jobList, scheduledList, apps] = await Promise.all([
+      api('/api/health'),
+      api('/api/profiles'),
+      api('/api/jobs'),
+      api('/api/scheduled'),
+      api('/api/applications')
+    ]);
+
+    applicantName = health.applicantName || 'Applicant';
+    $('applicantDisplay').textContent = `${applicantName} · Assistant`;
+    profilesList = profiles || [];
+    jobs = jobList || [];
+    scheduledJobs = scheduledList || [];
+    applications = apps || [];
+
+    // Update Status Indicators
+    updateStatusPills(health);
+
+    // Update Badges & Counters
+    $('badge-jobs').textContent = jobs.length;
+    $('badge-scheduled').textContent = scheduledJobs.length;
+    $('badge-apps').textContent = applications.length;
+
+    // Render Views
+    renderDashboardStats();
+    renderJobFeed();
+    renderScheduledQueue();
+    renderApplicationsTable();
+    renderSettingsView(health);
+  } catch (err) {
+    console.error('Refresh error:', err);
+  }
+}
+
+function updateStatusPills(health) {
+  const gmailPill = $('gmailStatus');
+  if (health.gmailConfigured) {
+    gmailPill.className = 'status-pill online';
+    gmailPill.innerHTML = '<span class="dot"></span> Gmail Online';
+  } else {
+    gmailPill.className = 'status-pill offline';
+    gmailPill.innerHTML = '<span class="dot"></span> Gmail Not Configured';
+  }
+
+  const dbPill = $('dbStatus');
+  if (health.mongoConnected) {
+    dbPill.className = 'status-pill online';
+    dbPill.innerHTML = '<span class="dot"></span> MongoDB Atlas';
+  } else {
+    dbPill.className = 'status-pill';
+    dbPill.innerHTML = '<span class="dot"></span> Local Storage';
+  }
+}
+
+// 1. DASHBOARD TAB
+function renderDashboardStats() {
+  $('stat-total-jobs').textContent = jobs.length;
+  $('stat-sent-apps').textContent = applications.length;
+  $('stat-scheduled-apps').textContent = scheduledJobs.length;
+
+  const topMatch = jobs.length
+    ? Math.round(jobs.reduce((acc, j) => acc + (j.ranking?.[0]?.score || 0), 0) / jobs.length)
+    : 0;
+  $('stat-top-match').textContent = `${topMatch}%`;
+
+  // Recent Pipeline (up to 4)
+  const recentJobsContainer = $('recentJobs');
+  if (!jobs.length) {
+    recentJobsContainer.innerHTML = '<div class="empty-state">No jobs added yet. Paste a job post above!</div>';
+  } else {
+    recentJobsContainer.innerHTML = jobs.slice(0, 4).map(j => {
+      const p = j.parsed || {};
+      const score = j.ranking?.[0]?.score || 0;
+      return `
+        <div class="pipeline-item">
+          <div class="pipeline-info">
+            <strong>${escapeHtml(p.title || 'Untitled Job')}</strong>
+            <span>${escapeHtml(p.company || 'Unknown Company')} · ${escapeHtml(p.location || 'Location Not Specified')}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="score-badge ${score >= 70 ? 'score-high' : score >= 40 ? 'score-med' : 'score-low'}">${score}%</span>
+            <button class="btn-secondary" style="padding: 6px 10px; font-size:12px;" onclick="openEmailModal('${j.id}')">Review</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Recent Activity (Scheduled & Sent)
+  const activityContainer = $('recentActivity');
+  const activityItems = [];
+
+  scheduledJobs.forEach(s => {
+    activityItems.push({
+      type: 'scheduled',
+      title: s.parsed?.title || 'Job Application',
+      company: s.parsed?.company || 'Company',
+      time: s.scheduledAt,
+      id: s.id
+    });
+  });
+
+  applications.slice(0, 3).forEach(a => {
+    activityItems.push({
+      type: 'sent',
+      title: a.title,
+      company: a.company,
+      time: a.sentAt
+    });
+  });
+
+  if (!activityItems.length) {
+    activityContainer.innerHTML = '<div class="empty-state">No scheduled or sent applications yet.</div>';
+  } else {
+    activityContainer.innerHTML = activityItems.slice(0, 4).map(item => {
+      if (item.type === 'scheduled') {
+        const timeStr = new Date(item.time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        return `
+          <div class="pipeline-item" style="border-left: 3px solid var(--brand-primary);">
+            <div class="pipeline-info">
+              <strong>⏰ Scheduled: ${escapeHtml(item.title)}</strong>
+              <span>Target: ${escapeHtml(timeStr)} (${escapeHtml(item.company)})</span>
+            </div>
+            <button class="btn-danger" style="padding: 5px 8px; font-size:11px;" onclick="cancelSchedule('${item.id}')">Cancel</button>
+          </div>
+        `;
+      } else {
+        const timeStr = new Date(item.time).toLocaleDateString([], { month: 'short', day: 'numeric' });
+        return `
+          <div class="pipeline-item" style="border-left: 3px solid var(--color-emerald);">
+            <div class="pipeline-info">
+              <strong>🚀 Sent: ${escapeHtml(item.title)}</strong>
+              <span>Delivered to ${escapeHtml(item.company)} · ${escapeHtml(timeStr)}</span>
+            </div>
+            <span class="status-tag sent">Delivered</span>
+          </div>
+        `;
+      }
+    }).join('');
+  }
+}
+
+// 2. JOB FEED TAB
+function renderJobFeed() {
+  const container = $('jobsFeedContainer');
+  const query = ($('jobSearch')?.value || '').toLowerCase().trim();
+  const statusFilter = $('statusFilter')?.value || 'all';
+  const sortFilter = $('sortFilter')?.value || 'score';
+
+  let filtered = [...jobs];
+
+  if (query) {
+    filtered = filtered.filter(j => {
+      const p = j.parsed || {};
+      const searchTarget = `${p.title} ${p.company} ${p.location} ${(p.skills || []).join(' ')} ${p.raw}`.toLowerCase();
+      return searchTarget.includes(query);
+    });
+  }
+
+  if (statusFilter !== 'all') {
+    filtered = filtered.filter(j => j.status === statusFilter);
+  }
+
+  if (sortFilter === 'score') {
+    filtered.sort((a, b) => (b.ranking?.[0]?.score || 0) - (a.ranking?.[0]?.score || 0));
+  } else if (sortFilter === 'newest') {
+    filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }
+
+  if (!filtered.length) {
+    container.innerHTML = '<div class="empty-state">No matching jobs found. Try adjusting your search query or filters.</div>';
+    return;
+  }
+
+  container.innerHTML = filtered.map(j => {
+    const p = j.parsed || {};
+    const selected = (j.ranking || []).find(x => x.id === j.selectedProfileId) || j.ranking?.[0] || {};
+    const score = selected.score || 0;
+    const scoreClass = score >= 70 ? 'score-high' : score >= 40 ? 'score-med' : 'score-low';
+
+    const skillsHtml = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('')
+      || '<span style="font-size:12px; color:var(--text-muted);">No specific tech tags detected</span>';
+
+    const rankingHtml = (j.ranking || []).map(r => `
+      <div class="rank-item ${r.id === j.selectedProfileId ? 'selected' : ''}">
+        <strong>${r.score}%</strong>
+        <span>${escapeHtml(r.name)}${r.id === j.selectedProfileId ? ' ✓' : ''}</span>
+      </div>
+    `).join('');
+
+    let statusClass = 'review';
+    if (j.status === 'Scheduled') statusClass = 'scheduled';
+    if (j.status === 'Email sent') statusClass = 'sent';
+
+    return `
+      <article class="job-card" data-job-id="${escapeHtml(j.id)}">
+        <div class="job-card-head">
+          <div>
+            <h3 class="job-title">${escapeHtml(p.title || 'Developer Position')}</h3>
+            <div class="job-meta">
+              <span>🏢 ${escapeHtml(p.company || 'Company Unspecified')}</span>
+              <span>📍 ${escapeHtml(p.location || 'Location Unspecified')}</span>
+              <span>💼 ${escapeHtml(p.experience || 'Exp not stated')}</span>
+              <span>Source: ${escapeHtml(j.source)}</span>
+            </div>
+          </div>
+          <span class="score-badge ${scoreClass}">${score}% Match</span>
+        </div>
+
+        <div class="skill-pills">${skillsHtml}</div>
+        <div class="profiles-ranking-strip">${rankingHtml}</div>
+
+        <div class="job-footer">
+          <div>
+            <span class="status-tag ${statusClass}">${escapeHtml(j.status || 'Needs review')}</span>
+            ${j.scheduledAt ? `<span style="font-size:12px; color:var(--brand-primary); margin-left:8px; font-weight:600;">Sends: ${new Date(j.scheduledAt).toLocaleString()}</span>` : ''}
+          </div>
+
+          <div class="job-actions">
+            <button class="btn-primary" onclick="openEmailModal('${j.id}')">
+              <span>${j.status === 'Scheduled' ? 'Edit / Reschedule' : 'Prepare & Send / Schedule'}</span>
+            </button>
+            <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
+            ${j.sourceUrl ? `<a href="${escapeHtml(j.sourceUrl)}" target="_blank" rel="noreferrer" class="btn-text">Source ↗</a>` : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+// 3. SCHEDULED QUEUE TAB
+function renderScheduledQueue() {
+  const container = $('scheduledList');
+  if (!scheduledJobs.length) {
+    container.innerHTML = '<div class="empty-state">No scheduled applications in queue. When reviewing a job, choose "Schedule for Later" to queue it for automated morning delivery!</div>';
+    return;
+  }
+
+  container.innerHTML = scheduledJobs.map(s => {
+    const p = s.parsed || {};
+    const scheduledDate = new Date(s.scheduledAt);
+    const timeFormatted = scheduledDate.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const countdown = getCountdownString(scheduledDate);
+
+    return `
+      <div class="scheduled-card">
+        <div class="scheduled-info">
+          <h3>${escapeHtml(p.title || 'Application')} @ ${escapeHtml(p.company || 'Hiring Team')}</h3>
+          <div style="font-size:13px; color:var(--text-muted); margin-bottom:4px;">
+            To: <strong>${escapeHtml(s.recipient || 'HR Recruiter')}</strong> · CV: ${escapeHtml(s.selectedResumeFile || 'Resume PDF')}
+          </div>
+          <div class="scheduled-timing">
+            <span>📅 Dispatches: <strong>${escapeHtml(timeFormatted)}</strong></span>
+            <span class="countdown-badge">${escapeHtml(countdown)}</span>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:10px;">
+          <button class="btn-secondary" onclick="openEmailModal('${s.id}')">Edit Draft</button>
+          <button class="btn-danger" onclick="cancelSchedule('${s.id}')">Cancel Schedule</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function getCountdownString(targetDate) {
+  const diffMs = targetDate.getTime() - Date.now();
+  if (diffMs <= 0) return 'Sending now...';
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+  const diffMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+  if (diffHours > 24) {
+    const days = Math.floor(diffHours / 24);
+    return `In ${days} day(s) ${diffHours % 24}h`;
+  }
+  return `In ${diffHours}h ${diffMins}m`;
+}
+
+// 4. SENT APPLICATIONS TAB
+function renderApplicationsTable() {
+  const container = $('applicationsTableContainer');
+  if (!applications.length) {
+    container.innerHTML = '<div class="empty-state">No applications sent yet. Sent emails will appear here with proof of delivery.</div>';
+    return;
+  }
+
+  container.innerHTML = `
+    <table class="apps-table">
+      <thead>
+        <tr>
+          <th>Role & Position</th>
+          <th>Company</th>
+          <th>Recipient Email</th>
+          <th>Attached CV Profile</th>
+          <th>Date Sent</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${applications.map(a => `
+          <tr>
+            <td><strong>${escapeHtml(a.title)}</strong></td>
+            <td>${escapeHtml(a.company)}</td>
+            <td><code style="font-family:var(--font-mono); font-size:12px;">${escapeHtml(a.recipient)}</code></td>
+            <td>${escapeHtml(a.profileId || 'Full Stack')}</td>
+            <td>${escapeHtml(new Date(a.sentAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
+            <td><span class="status-tag sent">Delivered via Gmail</span></td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+// 5. SETTINGS TAB
+function renderSettingsView(health) {
+  const dbInfo = $('setting-db-info');
+  if (health.mongoConnected) {
+    dbInfo.textContent = '🟢 Connected to MongoDB Atlas Cloud Cluster';
+    dbInfo.style.color = '#10b981';
+  } else if (health.mongoConfigured) {
+    dbInfo.textContent = `🟡 Local Fallback Active (Notice: ${health.mongoError || 'Auth pending'})`;
+    dbInfo.style.color = '#f59e0b';
+  } else {
+    dbInfo.textContent = 'Active: Local Atomic Storage (data.json)';
+    dbInfo.style.color = '#64748b';
+  }
+
+  const gmailInfo = $('setting-gmail-info');
+  if (health.gmailConfigured) {
+    gmailInfo.textContent = '🟢 Gmail SMTP Authorized & Ready';
+    gmailInfo.style.color = '#10b981';
+  } else {
+    gmailInfo.textContent = '🔴 Gmail Not Configured in .env';
+    gmailInfo.style.color = '#ef4444';
+  }
+
+  const tgInfo = $('setting-telegram-info');
+  if (health.telegramConfigured) {
+    tgInfo.textContent = '🟢 Active Polling @merntech';
+    tgInfo.style.color = '#10b981';
+  } else {
+    tgInfo.textContent = '⚪ Manual Mode Active (Bot Token not set in .env)';
+    tgInfo.style.color = '#64748b';
+  }
+
+  // Render CV Profiles
+  const profilesContainer = $('profilesListContainer');
+  profilesContainer.innerHTML = profilesList.map(p => `
+    <div class="profile-preview-card">
+      <strong>${escapeHtml(p.name)}</strong>
+      <span>Attached PDF: <code>${escapeHtml(p.displayName || p.name + '.pdf')}</code></span>
+    </div>
+  `).join('');
+}
+
+// QUICK ANALYZE HANDLER
+$('analyzeBtn').addEventListener('click', async () => {
+  const errBox = $('quickError');
+  errBox.classList.add('hidden');
+  errBox.textContent = '';
+
+  const text = $('jobText').value.trim();
+  if (text.length < 10) {
+    errBox.textContent = 'Please paste the job posting details first.';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  $('analyzeBtn').disabled = true;
+  $('analyzeBtn').innerHTML = '<span>Analyzing & Matching...</span>';
+
+  try {
+    const job = await api('/api/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim() })
+    });
+    $('jobText').value = '';
+    $('sourceUrl').value = '';
+    await refresh();
+
+    if (job.duplicate) {
+      alert('This job post appears to already exist in your feed. Loaded existing entry.');
+    }
+    openEmailModal(job.id);
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    $('analyzeBtn').disabled = false;
+    $('analyzeBtn').innerHTML = '<span>⚡ Analyze & Prepare Email</span>';
+  }
+});
+
+// SEARCH & FILTERS
+$('jobSearch')?.addEventListener('input', renderJobFeed);
+$('statusFilter')?.addEventListener('change', renderJobFeed);
+$('sortFilter')?.addEventListener('change', renderJobFeed);
+$('refreshBtn')?.addEventListener('click', refresh);
+
+// EMAIL MODAL LOGIC
+window.openEmailModal = async id => {
+  const j = jobs.find(x => x.id === id);
+  if (!j) return;
+  currentJobId = id;
+
+  const p = j.parsed || {};
+  $('modalJobSubtitle').textContent = `${p.title || 'Position'} @ ${p.company || 'Company'} · Source: ${j.source}`;
+
+  $('profileSelect').innerHTML = profilesList.map(pr => `
+    <option value="${pr.id}" ${pr.id === j.selectedProfileId ? 'selected' : ''}>${escapeHtml(pr.name)}</option>
+  `).join('');
+
+  $('toEmail').value = j.recipient || p.email || '';
+  $('emailSubject').value = j.emailDraft?.subject || '';
+  $('emailBody').value = j.emailDraft?.body || '';
+
+  setAttachmentLabel();
+  $('modalError').classList.add('hidden');
+
+  // Reset to Send Now mode by default unless already scheduled
+  if (j.status === 'Scheduled' && j.scheduledAt) {
+    setSendMode('schedule');
+    $('scheduleDateTime').value = formatDateTimeLocal(new Date(j.scheduledAt));
+  } else {
+    setSendMode('now');
+    // Pre-populate datetime picker with Tomorrow 9:30 AM
+    $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning());
+  }
+
+  $('modal').classList.remove('hidden');
+};
+
+function setAttachmentLabel() {
+  const selId = $('profileSelect').value;
+  const match = profilesList.find(p => p.id === selId);
+  $('attachmentName').textContent = match?.displayName || 'Resume PDF';
+}
+
+$('profileSelect').addEventListener('change', () => {
+  setAttachmentLabel();
+  const j = jobs.find(x => x.id === currentJobId);
+  if (!j) return;
+
+  const targetId = $('profileSelect').value;
+  const ranking = (j.ranking || []).find(r => r.id === targetId) || { matched: [] };
+  const matched = ranking.matched || [];
+  const company = j.parsed?.company ? ` at ${j.parsed.company}` : '';
+  const title = j.parsed?.title || 'the advertised position';
+
+  const skillSentence = matched.length
+    ? `My background includes work with ${matched.slice(0, 6).join(', ')}, which aligns with several of the requirements listed for this role.`
+    : `My experience in full-stack web application development aligns with the general requirements of this role.`;
+
+  $('emailSubject').value = `Application for ${title} – ${applicantName}`;
+  $('emailBody').value = `Dear Hiring Team,\n\nI am writing to express my interest in the ${title} position${company}.\n\nI am a software developer with professional experience building and maintaining production web applications. ${skillSentence} I would welcome the opportunity to discuss how my skills and experience could contribute to your team.\n\nPlease find my resume attached for your consideration. Thank you for your time.\n\nRegards,\n${applicantName}`;
+});
+
+// Scheduling Mode Toggle
+function setSendMode(mode) {
+  sendMode = mode;
+  $('btn-mode-now').classList.toggle('active', mode === 'now');
+  $('btn-mode-schedule').classList.toggle('active', mode === 'schedule');
+  $('scheduleOptionsContainer').classList.toggle('hidden', mode === 'now');
+
+  if (mode === 'now') {
+    $('actionBtnText').textContent = 'Send Email with Gmail';
+  } else {
+    const dateVal = $('scheduleDateTime').value;
+    const formatted = dateVal ? new Date(dateVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Future Time';
+    $('actionBtnText').textContent = `Schedule Email (${formatted})`;
+  }
+}
+
+$('btn-mode-now').addEventListener('click', () => setSendMode('now'));
+$('btn-mode-schedule').addEventListener('click', () => setSendMode('schedule'));
+
+$('scheduleDateTime').addEventListener('change', () => {
+  if (sendMode === 'schedule') {
+    const dateVal = $('scheduleDateTime').value;
+    const formatted = dateVal ? new Date(dateVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Future Time';
+    $('actionBtnText').textContent = `Schedule Email (${formatted})`;
+  }
+});
+
+// Quick Chips for Time Selection
+function getTomorrowMorning() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 30, 0, 0);
+  return d;
+}
+
+function getTomorrowMidday() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(14, 0, 0, 0);
+  return d;
+}
+
+function getInTwoHours() {
+  const d = new Date();
+  d.setHours(d.getHours() + 2);
+  return d;
+}
+
+function formatDateTimeLocal(date) {
+  const pad = n => String(n).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const mm = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const min = pad(date.getMinutes());
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+}
+
+$('chip-tomorrow-morning').addEventListener('click', () => {
+  $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning());
+  setSendMode('schedule');
+});
+
+$('chip-tomorrow-midday').addEventListener('click', () => {
+  $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMidday());
+  setSendMode('schedule');
+});
+
+$('chip-in-two-hours').addEventListener('click', () => {
+  $('scheduleDateTime').value = formatDateTimeLocal(getInTwoHours());
+  setSendMode('schedule');
+});
+
+// Modal Actions: Submit (Send Now or Schedule)
+$('actionBtn').addEventListener('click', async () => {
+  const errBox = $('modalError');
+  errBox.classList.add('hidden');
+  errBox.textContent = '';
+
+  const to = $('toEmail').value.trim();
+  const subject = $('emailSubject').value.trim();
+  const body = $('emailBody').value;
+  const profileId = $('profileSelect').value;
+
+  if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    errBox.textContent = 'Please enter a valid HR recruiter email address.';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  $('actionBtn').disabled = true;
+
+  try {
+    if (sendMode === 'now') {
+      $('actionBtnText').textContent = 'Sending with Gmail...';
+      await api(`/api/jobs/${currentJobId}/send`, {
+        method: 'POST',
+        body: JSON.stringify({ to, subject, body, profileId })
+      });
+      closeModal();
+      await refresh();
+      alert('✅ Application email sent successfully via Gmail!');
+    } else {
+      $('actionBtnText').textContent = 'Queuing Schedule...';
+      const scheduledAt = new Date($('scheduleDateTime').value);
+      if (isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) {
+        throw new Error('Please select a valid future date and time for scheduling.');
+      }
+      await api(`/api/jobs/${currentJobId}/schedule`, {
+        method: 'POST',
+        body: JSON.stringify({ to, subject, body, profileId, scheduledAt: scheduledAt.toISOString() })
+      });
+      closeModal();
+      await refresh();
+      alert(`⏰ Application successfully scheduled for ${scheduledAt.toLocaleString()}!`);
+    }
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    $('actionBtn').disabled = false;
+    setSendMode(sendMode);
+  }
+});
+
+function closeModal() {
+  $('modal').classList.add('hidden');
+}
+
+$('closeModal').addEventListener('click', closeModal);
+$('cancelSend').addEventListener('click', closeModal);
+
+// Helper Actions
+window.updateJobStatus = async (id, status) => {
+  try {
+    await api(`/api/jobs/${id}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    });
+    await refresh();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+window.cancelSchedule = async id => {
+  if (!confirm('Are you sure you want to cancel this scheduled email?')) return;
+  try {
+    await api(`/api/jobs/${id}/cancel-schedule`, { method: 'POST' });
+    await refresh();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+// Initial Load
+refresh();
+
+// Periodic live countdown updater (every 30s)
+setInterval(() => {
+  if (currentTab === 'scheduled') renderScheduledQueue();
+}, 30000);
