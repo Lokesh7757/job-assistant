@@ -10,6 +10,94 @@ let currentJobId = null;
 const $ = id => document.getElementById(id);
 const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ========================================================
+// TOAST NOTIFICATION SYSTEM
+// ========================================================
+function showToast(message, type = 'info', duration = 3500) {
+  const container = $('toastContainer');
+  if (!container) return;
+
+  const toast = document.createElement('div');
+  toast.className = `toast-card toast-${type}`;
+
+  const iconMap = {
+    success: '✅',
+    error: '❌',
+    warning: '⚠️',
+    info: 'ℹ️'
+  };
+
+  toast.innerHTML = `
+    <span class="toast-icon">${iconMap[type] || 'ℹ️'}</span>
+    <div class="toast-body">${escapeHtml(message)}</div>
+    <button type="button" class="toast-close-btn" aria-label="Close">✕</button>
+  `;
+
+  toast.querySelector('.toast-close-btn').addEventListener('click', () => {
+    dismissToast(toast);
+  });
+
+  container.appendChild(toast);
+
+  const timer = setTimeout(() => {
+    dismissToast(toast);
+  }, duration);
+
+  function dismissToast(el) {
+    clearTimeout(timer);
+    el.classList.add('toast-hiding');
+    setTimeout(() => el.remove(), 250);
+  }
+}
+
+// ========================================================
+// CONFIRMATION DIALOG (Async Promise)
+// ========================================================
+function showConfirmDialog({
+  title = 'Confirm Action',
+  message = 'Are you sure you want to proceed?',
+  detail = '',
+  confirmText = 'Confirm',
+  cancelText = 'Cancel',
+  isDanger = true
+}) {
+  return new Promise(resolve => {
+    const modal = $('confirmModal');
+    $('confirmTitle').textContent = title;
+    $('confirmMessage').textContent = message;
+
+    const detailEl = $('confirmDetail');
+    if (detail) {
+      detailEl.textContent = detail;
+      detailEl.classList.remove('hidden');
+    } else {
+      detailEl.classList.add('hidden');
+    }
+
+    const okBtn = $('confirmOkBtn');
+    okBtn.textContent = confirmText;
+    okBtn.className = isDanger ? 'btn-danger' : 'btn-primary';
+
+    const cancelBtn = $('confirmCancelBtn');
+    cancelBtn.textContent = cancelText;
+
+    modal.classList.remove('hidden');
+
+    function cleanup(result) {
+      modal.classList.add('hidden');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      resolve(result);
+    }
+
+    function onOk() { cleanup(true); }
+    function onCancel() { cleanup(false); }
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+  });
+}
+
 // API Client
 async function api(url, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...options.headers };
@@ -21,7 +109,30 @@ async function api(url, options = {}) {
   return data;
 }
 
+// Mobile Sidebar Controls
+function toggleSidebar() {
+  $('appSidebar')?.classList.toggle('open');
+  $('sidebarOverlay')?.classList.toggle('active');
+}
+
+function closeSidebar() {
+  $('appSidebar')?.classList.remove('open');
+  $('sidebarOverlay')?.classList.remove('active');
+}
+
+$('sidebarToggleBtn')?.addEventListener('click', toggleSidebar);
+$('sidebarCloseBtn')?.addEventListener('click', closeSidebar);
+$('sidebarOverlay')?.addEventListener('click', closeSidebar);
+
 // Navigation & Tab Switching
+const tabTitles = {
+  dashboard: 'Dashboard',
+  feed: 'Job Pipeline & Feed',
+  scheduled: 'Scheduled Queue',
+  applications: 'Sent Applications History',
+  settings: 'Settings & CV Profiles'
+};
+
 window.switchTab = tabId => {
   currentTab = tabId;
   document.querySelectorAll('.nav-tab').forEach(b => {
@@ -30,6 +141,13 @@ window.switchTab = tabId => {
   document.querySelectorAll('.tab-view').forEach(v => {
     v.classList.toggle('active', v.id === `view-${tabId}`);
   });
+
+  if ($('currentViewTitle')) {
+    $('currentViewTitle').textContent = tabTitles[tabId] || 'Dashboard';
+  }
+
+  closeSidebar();
+
   if (tabId === 'feed') renderJobFeed();
   if (tabId === 'scheduled') renderScheduledQueue();
   if (tabId === 'applications') renderApplicationsTable();
@@ -52,6 +170,12 @@ async function refresh() {
 
     applicantName = health.applicantName || 'Applicant';
     $('applicantDisplay').textContent = `${applicantName} · Assistant`;
+    if ($('sidebarUserName')) $('sidebarUserName').textContent = applicantName;
+    if ($('userAvatar')) {
+      const initials = applicantName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'LK';
+      $('userAvatar').textContent = initials;
+    }
+
     profilesList = profiles || [];
     jobs = jobList || [];
     scheduledJobs = scheduledList || [];
@@ -518,9 +642,10 @@ $('approveValidationBtn')?.addEventListener('click', async () => {
     $('jobText').value = '';
     $('sourceUrl').value = '';
     await refresh();
+    showToast('Job approved and added to your pipeline.', 'success');
     openEmailModal(job.id);
   } catch (err) {
-    alert(err.message);
+    showToast(err.message, 'error');
   } finally {
     $('approveValidationBtn').disabled = false;
   }
@@ -552,7 +677,9 @@ $('analyzeBtn').addEventListener('click', async () => {
     await refresh();
 
     if (job.duplicate) {
-      alert('This job post appears to already exist in your feed. Loaded existing entry.');
+      showToast('This job post already exists in your feed. Loaded existing entry.', 'warning');
+    } else {
+      showToast('Job parsed & added to your pipeline.', 'success');
     }
     openEmailModal(job.id);
   } catch (err) {
@@ -729,7 +856,7 @@ $('actionBtn').addEventListener('click', async () => {
       });
       closeModal();
       await refresh();
-      alert('✅ Application email sent successfully via Gmail!');
+      showToast('Application email sent successfully via Gmail!', 'success');
     } else {
       $('actionBtnText').textContent = 'Queuing Schedule...';
       const scheduledAt = new Date($('scheduleDateTime').value);
@@ -742,7 +869,7 @@ $('actionBtn').addEventListener('click', async () => {
       });
       closeModal();
       await refresh();
-      alert(`⏰ Application successfully scheduled for ${scheduledAt.toLocaleString()}!`);
+      showToast(`Application successfully scheduled for ${scheduledAt.toLocaleString()}!`, 'success');
     }
   } catch (err) {
     errBox.textContent = err.message;
@@ -768,18 +895,33 @@ window.updateJobStatus = async (id, status) => {
       body: JSON.stringify({ status })
     });
     await refresh();
+    showToast(`Job status updated to "${status}".`, 'info');
   } catch (err) {
-    alert(err.message);
+    showToast(err.message, 'error');
   }
 };
 
 window.cancelSchedule = async id => {
-  if (!confirm('Are you sure you want to cancel this scheduled email?')) return;
+  const j = jobs.find(x => x.id === id);
+  const title = j?.parsed?.title || 'this position';
+
+  const confirmed = await showConfirmDialog({
+    title: 'Cancel Scheduled Email?',
+    message: `Are you sure you want to cancel the scheduled email for "${title}"?`,
+    detail: 'The job status will revert to "Saved" so you can review or dispatch it later.',
+    confirmText: 'Yes, Cancel Schedule',
+    cancelText: 'Keep Scheduled',
+    isDanger: false
+  });
+
+  if (!confirmed) return;
+
   try {
     await api(`/api/jobs/${id}/cancel-schedule`, { method: 'POST' });
+    showToast('Scheduled email cancelled.', 'info');
     await refresh();
   } catch (err) {
-    alert(err.message);
+    showToast(err.message, 'error');
   }
 };
 
@@ -825,6 +967,7 @@ $('saveEditBtn')?.addEventListener('click', async () => {
     });
     closeEditModal();
     await refresh();
+    showToast('Job details updated & match recalculated.', 'success');
   } catch (err) {
     $('editModalError').textContent = err.message;
     $('editModalError').classList.remove('hidden');
@@ -833,22 +976,31 @@ $('saveEditBtn')?.addEventListener('click', async () => {
   }
 });
 
-// DELETE JOB ACTION
+// DELETE JOB ACTION (Professional Confirmation Dialog)
 window.deleteJob = async id => {
   const j = jobs.find(x => x.id === id);
   const title = j?.parsed?.title || 'this job';
   const isScheduled = j?.status === 'Scheduled';
-  const confirmMsg = isScheduled
-    ? `Are you sure you want to permanently delete "${title}"? This will also cancel its pending scheduled email dispatch.`
-    : `Are you sure you want to permanently delete "${title}"?`;
 
-  if (!confirm(confirmMsg)) return;
+  const confirmed = await showConfirmDialog({
+    title: `Delete "${title}"?`,
+    message: `Are you sure you want to permanently delete "${title}"?`,
+    detail: isScheduled
+      ? '⚠️ Warning: This job has a pending email scheduled. Deleting this job will immediately cancel the scheduled dispatch.'
+      : 'This will remove the job from your MongoDB pipeline. This action cannot be undone.',
+    confirmText: 'Delete Job',
+    cancelText: 'Cancel',
+    isDanger: true
+  });
+
+  if (!confirmed) return;
 
   try {
     await api(`/api/jobs/${id}`, { method: 'DELETE' });
+    showToast(`"${title}" was permanently deleted.`, 'success');
     await refresh();
   } catch (err) {
-    alert(err.message);
+    showToast(`Failed to delete: ${err.message}`, 'error');
   }
 };
 
