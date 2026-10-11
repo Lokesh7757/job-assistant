@@ -1,3 +1,4 @@
+require('dotenv').config();
 const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
@@ -48,7 +49,9 @@ const JobSchema = new mongoose.Schema({
   scheduledAt: { type: Date, default: null, index: true },
   sentAt: { type: Date, default: null },
   messageId: { type: String, default: '' },
-  fingerprint: { type: String, index: true }
+  fingerprint: { type: String, index: true },
+  isTelegramConfig: { type: Boolean, default: false },
+  telegramOffset: { type: Number, default: 0 }
 }, { timestamps: true });
 
 const ApplicationSchema = new mongoose.Schema({
@@ -66,7 +69,8 @@ const ApplicationSchema = new mongoose.Schema({
 const Job = mongoose.model('Job', JobSchema);
 const Application = mongoose.model('Application', ApplicationSchema);
 
-// Local JSON File Helpers (Fallback & Hybrid)
+// ── Local JSON File Helpers (Fallback) ──────────────────────────────────────
+
 function readLocalData() {
   try {
     return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
@@ -81,7 +85,8 @@ function writeLocalData(data) {
   fs.renameSync(tempPath, DATA_FILE);
 }
 
-// Connect to MongoDB Atlas with auto-migration
+// ── Connect to MongoDB Atlas with auto-migration ─────────────────────────────
+
 async function initDatabase() {
   const uri = (process.env.MONGODB_URI || '').trim();
   if (!uri) {
@@ -91,9 +96,7 @@ async function initDatabase() {
 
   try {
     console.log('Connecting to MongoDB Atlas...');
-    await mongoose.connect(uri, {
-      serverSelectionTimeoutMS: 5000
-    });
+    await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
     isMongoConnected = true;
     mongoConnectionError = null;
     console.log('✅ Connected to MongoDB Atlas successfully!');
@@ -134,7 +137,8 @@ async function initDatabase() {
   }
 }
 
-// Unified Database Access Layer (Works with MongoDB or Local Fallback)
+// ── Unified Database Access Layer ────────────────────────────────────────────
+
 const db = {
   Job,
   Application,
@@ -218,7 +222,9 @@ const db = {
       const list = await Job.find({ status: 'Scheduled', scheduledAt: { $lte: now } }).lean();
       return list.map(j => ({ ...j, id: j.jobId }));
     }
-    return readLocalData().jobs.filter(j => j.status === 'Scheduled' && j.scheduledAt && new Date(j.scheduledAt) <= now);
+    return readLocalData().jobs.filter(
+      j => j.status === 'Scheduled' && j.scheduledAt && new Date(j.scheduledAt) <= now
+    );
   },
 
   async getTelegramOffset() {
@@ -233,7 +239,7 @@ const db = {
     if (isMongoConnected) {
       await Job.findOneAndUpdate(
         { isTelegramConfig: true },
-        { telegramOffset: offset },
+        { telegramOffset: offset, isTelegramConfig: true },
         { upsert: true }
       );
     } else {
@@ -244,7 +250,4 @@ const db = {
   }
 };
 
-module.exports = {
-  initDatabase,
-  db
-};
+module.exports = { initDatabase, db };

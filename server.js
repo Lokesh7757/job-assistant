@@ -105,6 +105,22 @@ const {
   checkMandatoryRequirements
 } = require('./matchingEngine');
 
+// Lazy DB init for Vercel serverless — runs once per cold start, not per request
+let _dbInitPromise = null;
+async function ensureDatabase() {
+  if (!_dbInitPromise) _dbInitPromise = initDatabase();
+  return _dbInitPromise;
+}
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDatabase();
+    next();
+  } catch (err) {
+    console.error('DB init error:', err.message);
+    res.status(503).json({ error: 'Database temporarily unavailable.' });
+  }
+});
+
 function resolveResumePath(profile) {
   if (!profile) return null;
   const candidates = [
@@ -616,16 +632,26 @@ process.on('SIGTERM', () => {
   process.exit(0);
 });
 
-async function startServer() {
-  await initDatabase();
-  startEmailScheduler();
+// Export the Express app so Vercel can handle incoming requests as a serverless function.
+module.exports = app;
 
-  app.listen(PORT, () => {
-    console.log(`Job Assistant running at http://localhost:${PORT}`);
-    if (process.env.TELEGRAM_BOT_TOKEN) {
-      telegramLoop();
-    }
+// Run the persistent server and background workers locally only.
+// Vercel imports this module without running it as main — so workers won't start there.
+if (require.main === module) {
+  async function startServer() {
+    await initDatabase();
+    startEmailScheduler();
+
+    app.listen(PORT, () => {
+      console.log(`Job Assistant running at http://localhost:${PORT}`);
+      if (process.env.TELEGRAM_BOT_TOKEN) {
+        telegramLoop();
+      }
+    });
+  }
+
+  startServer().catch((err) => {
+    console.error('Failed to start Job Assistant:', err);
+    process.exitCode = 1;
   });
 }
-
-startServer();
