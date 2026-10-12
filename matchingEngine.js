@@ -1,51 +1,55 @@
-// Advanced Explainable CV Matching Engine
-// Features: Weighted Skills, Canonical Aliases, Role Classification, Mandatory Requirement Checks
+// Advanced Explainable Profile-Based Matching Engine for JobFlow
+// Implements calibrated skill weighting, role/technology classification, experience calibration, and location fit
 
 const CANONICAL_SKILLS = {
   'Node.js': {
     aliases: ['node.js', 'nodejs', 'node js', 'node'],
-    regex: /\bnode(?:\.js|js|\s+js)?\b/i
-  },
-  'Express': {
-    aliases: ['express', 'express.js', 'expressjs'],
-    regex: /\bexpress(?:\.js|js)?\b/i
-  },
-  'MongoDB': {
-    aliases: ['mongodb', 'mongo', 'mongoose'],
-    regex: /\b(?:mongo(?:db)?|mongoose)\b/i
+    regex: /\b(?:node(?:\.?js)?)\b/i
   },
   'React': {
     aliases: ['react', 'react.js', 'reactjs'],
-    // Word boundary: must not match reactive, reactor, reaction
-    regex: /\breact(?:\.js|js)?\b(?![a-zA-Z])/i
+    // Word boundary check ensures 'react' doesn't match 'reactive', 'reactor', or 'react native'
+    regex: /\b(?:react(?:\.?js)?)(?!\s*native)\b/i
   },
-  'Next.js': {
-    aliases: ['next.js', 'nextjs'],
-    regex: /\bnext(?:\.js|js)?\b/i
-  },
-  'Redux': {
-    aliases: ['redux', 'redux toolkit', 'rtk'],
-    regex: /\b(?:redux(?:\s*toolkit)?|rtk)\b/i
+  'React Native': {
+    aliases: ['react native', 'react-native', 'reactnative'],
+    regex: /\b(?:react\s*-?\s*native)\b/i
   },
   'Angular': {
-    aliases: ['angular', 'angular.js', 'angularjs', 'angular signals'],
-    regex: /\bangular(?:\.js|js|\s*\d+)?\b/i
-  },
-  'RxJS': {
-    aliases: ['rxjs'],
-    regex: /\brxjs\b/i
-  },
-  'PrimeNG': {
-    aliases: ['primeng', 'prime ng'],
-    regex: /\bprime\s*ng\b/i
+    aliases: ['angular', 'angular.js', 'angularjs', 'angular 2+', 'angular 14+'],
+    regex: /\bangular(?:js|\.js)?\b/i
   },
   'TypeScript': {
     aliases: ['typescript', 'ts'],
     regex: /\b(?:typescript|ts)\b/i
   },
   'JavaScript': {
-    aliases: ['javascript', 'js', 'es6', 'ecmascript'],
-    regex: /\b(?:javascript|es6\+?|ecmascript)\b/i
+    aliases: ['javascript', 'js', 'es6', 'es6+'],
+    regex: /\b(?:javascript|es6\+?|(?<![.\w])js)\b/i
+  },
+  'Express': {
+    aliases: ['express', 'express.js', 'expressjs'],
+    regex: /\bexpress(?:\.?js)?\b/i
+  },
+  'MongoDB': {
+    aliases: ['mongodb', 'mongo', 'mongoose'],
+    regex: /\b(?:mongodb|mongo|mongoose)\b/i
+  },
+  'Next.js': {
+    aliases: ['next.js', 'nextjs', 'next'],
+    regex: /\bnext(?:\.?js)?\b/i
+  },
+  'Redux': {
+    aliases: ['redux', 'redux toolkit', 'rtk'],
+    regex: /\b(?:redux(?:\s*toolkit)?|rtk)\b/i
+  },
+  'RxJS': {
+    aliases: ['rxjs'],
+    regex: /\brxjs\b/i
+  },
+  'PrimeNG': {
+    aliases: ['primeng'],
+    regex: /\bprimeng\b/i
   },
   'REST APIs': {
     aliases: ['rest api', 'rest apis', 'restful api', 'restful apis', 'rest', 'api development'],
@@ -79,13 +83,13 @@ const CANONICAL_SKILLS = {
     aliases: ['mysql'],
     regex: /\bmysql\b/i
   },
-  'Java': {
-    aliases: ['java', 'spring', 'spring boot'],
-    regex: /\b(?:java|spring(?:\s*boot)?)\b/i
-  },
   'Python': {
     aliases: ['python', 'django', 'fastapi', 'flask'],
     regex: /\b(?:python|django|fastapi|flask)\b/i
+  },
+  'Java': {
+    aliases: ['java', 'spring', 'spring boot'],
+    regex: /\b(?:java|spring(?:\s*boot)?)\b/i
   },
   'HTML': {
     aliases: ['html', 'html5'],
@@ -97,16 +101,24 @@ const CANONICAL_SKILLS = {
   }
 };
 
+const DEFAULT_USER_PREFERENCES = {
+  targetExperienceYears: 2,
+  minExperienceAcceptable: 1,
+  maxExperienceTarget: 3.5,
+  preferredLocations: ['pune', 'remote', 'bengaluru', 'bangalore', 'mumbai', 'hyderabad'],
+  workModes: ['remote', 'hybrid', 'on-site']
+};
+
 const PROFILES = [
   {
     id: 'nodejs',
     name: 'Node.js Developer',
     resumeFile: 'Lokesh_Khankari_Node_js_Developer.pdf',
     displayName: 'Lokesh_Khankari_Node_js_Developer.pdf',
-    coreSkills: ['Node.js', 'Express', 'MongoDB', 'REST APIs', 'AWS', 'TypeScript', 'Redis', 'Docker', 'PostgreSQL', 'MySQL'],
+    coreSkills: ['Node.js', 'Express', 'MongoDB', 'REST APIs', 'AWS', 'TypeScript', 'JavaScript', 'Redis', 'Docker', 'PostgreSQL', 'MySQL'],
     supportedRoles: ['backend', 'fullstack'],
-    targetTitlesRegex: /\b(?:node|backend|back-end|api\s*developer|server-side)\b/i,
-    legacyKeywords: ['node.js', 'nodejs', 'node js', 'express', 'express.js', 'mongodb', 'mongoose', 'backend', 'back-end', 'rest api', 'rest apis', 'aws', 'jwt', 'api development', 'api optimization']
+    targetTitlesRegex: /\b(?:node(?:\.?js)?|backend|back-end|api\s*developer|server-side)\b/i,
+    legacyKeywords: ['node.js', 'nodejs', 'node js', 'express', 'express.js', 'mongodb', 'mongoose', 'backend', 'back-end', 'rest api', 'rest apis', 'aws', 'jwt', 'api development']
   },
   {
     id: 'react',
@@ -115,8 +127,8 @@ const PROFILES = [
     displayName: 'Lokesh_Khankari_React_js_Developer.pdf',
     coreSkills: ['React', 'Next.js', 'Redux', 'TypeScript', 'JavaScript', 'HTML', 'CSS', 'REST APIs'],
     supportedRoles: ['frontend_react', 'fullstack'],
-    targetTitlesRegex: /\b(?:react|frontend|front-end|ui\s*developer|next\.?js)\b/i,
-    legacyKeywords: ['react', 'react.js', 'reactjs', 'next.js', 'nextjs', 'react flow', 'redux', 'frontend', 'front-end', 'vite', 'typescript', 'ui development']
+    targetTitlesRegex: /\b(?:react(?!\s*native)|frontend|front-end|ui\s*developer|next\.?js)\b/i,
+    legacyKeywords: ['react', 'react.js', 'reactjs', 'next.js', 'nextjs', 'redux', 'frontend', 'front-end', 'vite', 'typescript', 'ui development']
   },
   {
     id: 'angular',
@@ -126,7 +138,7 @@ const PROFILES = [
     coreSkills: ['Angular', 'RxJS', 'PrimeNG', 'TypeScript', 'JavaScript', 'HTML', 'CSS', 'REST APIs'],
     supportedRoles: ['frontend_angular', 'fullstack'],
     targetTitlesRegex: /\b(?:angular|frontend|front-end)\b/i,
-    legacyKeywords: ['angular', 'rxjs', 'signals', 'angular signals', 'primeng', 'standalone components', 'route guards', 'lazy loading', 'typescript', 'angular services']
+    legacyKeywords: ['angular', 'rxjs', 'signals', 'primeng', 'standalone components', 'route guards', 'typescript']
   },
   {
     id: 'fullstack',
@@ -140,7 +152,7 @@ const PROFILES = [
   }
 ];
 
-// 1. Skill Extraction with Canonical Normalization & Boundary Checks
+// 1. Skill Extraction with Canonical Normalization & Word Boundaries
 function extractCanonicalSkills(text = '') {
   const detected = new Set();
   const clean = String(text || '');
@@ -157,225 +169,432 @@ function extractCanonicalSkills(text = '') {
 // 2. Separate Required vs Preferred Skills
 function separateRequiredAndPreferredSkills(rawText = '', title = '') {
   const text = String(rawText || '');
+  const lines = text.split('\n');
   
-  // Section regex patterns
-  const preferredPatterns = /(?:preferred|nice\s*to\s*have|good\s*to\s*have|bonus|desired|plus|optional)\s*(?:skills|requirements|qualifications)?\s*[:\-–]?\s*([\s\S]*?)(?=(?:required|must\s*have|requirements|qualifications|benefits|we\s*offer|experience|location|$))/i;
-  const requiredPatterns = /(?:required|must\s*have|mandatory|minimum|qualifications|core\s*tech|skills)\s*(?:skills|requirements)?\s*[:\-–]?\s*([\s\S]*?)(?=(?:preferred|nice\s*to\s*have|good\s*to\s*have|bonus|benefits|we\s*offer|salary|$))/i;
+  let inRequired = false;
+  let inPreferred = false;
+  const requiredLines = [];
+  const preferredLines = [];
+  const generalLines = [];
 
-  const prefMatch = text.match(preferredPatterns);
-  const reqMatch = text.match(requiredPatterns);
+  const reqHeaderRegex = /^(?:required|mandatory|must\s*have|requirements|essential|core\s*skills|minimum\s*requirements?)\s*[:\-–]?/i;
+  const prefHeaderRegex = /^(?:preferred|nice\s*to\s*have|good\s*to\s*have|bonus|plus|optional|desired)\s*[:\-–]?/i;
 
-  let preferredSkills = [];
-  let requiredSkills = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
 
-  if (prefMatch && prefMatch[1]) {
-    preferredSkills = extractCanonicalSkills(prefMatch[1]);
-  }
-
-  if (reqMatch && reqMatch[1]) {
-    requiredSkills = extractCanonicalSkills(reqMatch[1]);
-  } else {
-    // If no explicit "Required" heading, extract all skills from text
-    const all = extractCanonicalSkills(text);
-    // Exclude preferred from required
-    requiredSkills = all.filter(s => !preferredSkills.includes(s));
-  }
-
-  // Remove any overlap: required always takes precedence
-  preferredSkills = preferredSkills.filter(s => !requiredSkills.includes(s));
-
-  // If both empty, fallback to scanning entire text
-  if (requiredSkills.length === 0 && preferredSkills.length === 0) {
-    requiredSkills = extractCanonicalSkills(text);
-  }
-
-  // Check if role title mentions a skill (e.g. "React Developer") -> must be in required
-  const titleSkills = extractCanonicalSkills(title);
-  titleSkills.forEach(ts => {
-    if (!requiredSkills.includes(ts)) {
-      requiredSkills.unshift(ts);
+    if (prefHeaderRegex.test(trimmed)) {
+      inPreferred = true;
+      inRequired = false;
+      preferredLines.push(trimmed);
+    } else if (reqHeaderRegex.test(trimmed)) {
+      inRequired = true;
+      inPreferred = false;
+      requiredLines.push(trimmed);
+    } else if (inPreferred) {
+      preferredLines.push(trimmed);
+    } else if (inRequired) {
+      requiredLines.push(trimmed);
+    } else {
+      generalLines.push(trimmed);
     }
-    preferredSkills = preferredSkills.filter(s => s !== ts);
-  });
+  }
+
+  const requiredSkills = extractCanonicalSkills(requiredLines.join('\n'));
+  const preferredSkills = extractCanonicalSkills(preferredLines.join('\n'));
+  const allSkills = extractCanonicalSkills(text);
+
+  // If no explicit required section was split, all skills outside preferred are considered required
+  if (requiredSkills.length === 0) {
+    const generalSkills = extractCanonicalSkills(generalLines.join('\n') + '\n' + title);
+    const nonPreferred = generalSkills.filter(s => !preferredSkills.includes(s));
+    return {
+      requiredSkills: nonPreferred.length > 0 ? nonPreferred : allSkills,
+      preferredSkills,
+      allSkills
+    };
+  }
 
   return {
     requiredSkills,
     preferredSkills,
-    allSkills: [...new Set([...requiredSkills, ...preferredSkills])]
+    allSkills
   };
 }
 
-// 3. Title & Role Classification
-function classifyRole(title = '', fullText = '') {
-  const text = `${title} ${fullText}`.toLowerCase();
-  const lowerTitle = title.toLowerCase();
+// 3. Strict Title and Role Classification
+function classifyRole(title = '', rawText = '') {
+  const full = `${title} \n ${rawText}`.toLowerCase();
+  const titleLower = title.toLowerCase();
 
-  // Check for unrelated roles first
-  if (/\b(?:java(?!\s*script)|spring\s*boot|python|django|flask|golang|php|laravel|flutter|android|ios|swift|devops|sre|qa\s*engineer|data\s*scientist|machine\s*learning|c\+\+|dotnet|\.net|c#)\b/i.test(title)) {
-    // If title specifically is for Java/Python/Devops etc.
+  // A. Check for Mobile / React Native (MUST NOT be treated as React Web!)
+  if (/\b(?:react\s*-?\s*native|mobile\s*app|ios|android|flutter|swift|kotlin)\b/i.test(titleLower) ||
+      (/\b(?:react\s*-?\s*native)\b/i.test(full) && !/\b(?:react(?:\.?js)?\s*(?:web|frontend))\b/i.test(full))) {
     return {
-      category: 'unrelated',
-      label: 'Unrelated Technology Role',
-      isUnrelated: true
+      category: 'mobile_react_native',
+      label: 'React Native / Mobile Developer',
+      isUnrelated: true,
+      isUnsupportedTech: true,
+      reason: 'Role targets mobile development (React Native/Mobile). Your profiles specialize in Web Development.'
     };
   }
 
-  if (/\b(?:full\s*stack|fullstack|mern|mean)\b/i.test(lowerTitle)) {
-    return { category: 'fullstack', label: 'Full Stack Developer', isUnrelated: false };
+  // B. Check for Python Developer (Different technology!)
+  if (/\b(?:python|django|fastapi|flask|data\s*engineer|data\s*scientist|machine\s*learning|ai\s*engineer)\b/i.test(titleLower) ||
+      (/^\s*(?:hiring|looking for|role)\s*[:\-–]?\s*.*python/i.test(full) && !/\b(?:node|mern|full\s*stack|react|angular)\b/i.test(titleLower))) {
+    return {
+      category: 'python_dev',
+      label: 'Python Developer',
+      isUnrelated: true,
+      isUnsupportedTech: true,
+      reason: 'Role is primarily for Python stack. Your CVs do not specialize in Python.'
+    };
   }
 
-  if (/\b(?:node|backend|back-end|api\s*developer)\b/i.test(lowerTitle)) {
-    return { category: 'backend', label: 'Backend / Node.js Developer', isUnrelated: false };
+  // C. Check for Java Developer
+  if (/\b(?:java(?!\s*script)|spring\s*boot|hibernate|j2ee)\b/i.test(titleLower)) {
+    return {
+      category: 'java_dev',
+      label: 'Java Developer',
+      isUnrelated: true,
+      isUnsupportedTech: true,
+      reason: 'Role targets Java/Spring stack.'
+    };
   }
 
-  if (/\b(?:angular)\b/i.test(lowerTitle)) {
-    return { category: 'frontend_angular', label: 'Angular Developer', isUnrelated: false };
+  // D. Full Stack / MERN / MEAN
+  if (/\b(?:full\s*stack|fullstack|mern|mean)\b/i.test(titleLower) ||
+      (/\b(?:node(?:\.?js)?)\b/i.test(titleLower) && /\b(?:react|angular)\b/i.test(titleLower))) {
+    return {
+      category: 'fullstack',
+      label: 'Full Stack Developer',
+      isUnrelated: false,
+      isUnsupportedTech: false
+    };
   }
 
-  if (/\b(?:react|next\.?js|frontend|front-end|ui\s*developer)\b/i.test(lowerTitle)) {
-    return { category: 'frontend_react', label: 'React / Frontend Developer', isUnrelated: false };
+  // E. Frontend React Web
+  if (/\b(?:react(?:\.?js)?|next\.?js)\b/i.test(titleLower) && !/\b(?:react\s*-?\s*native)\b/i.test(titleLower)) {
+    return {
+      category: 'frontend_react',
+      label: 'React Developer (Web)',
+      isUnrelated: false,
+      isUnsupportedTech: false
+    };
   }
 
-  // Fallback to text signals
-  if (/\b(mern|mean|full\s*stack)\b/i.test(text)) {
-    return { category: 'fullstack', label: 'Full Stack Developer', isUnrelated: false };
-  }
-  if (/\b(node\.js|express|backend)\b/i.test(text) && !/\b(react|angular)\b/i.test(text)) {
-    return { category: 'backend', label: 'Backend Developer', isUnrelated: false };
-  }
-
-  return { category: 'general_web', label: 'Web Developer', isUnrelated: false };
-}
-
-// 4. Mandatory Requirement & Experience Checks
-function checkMandatoryRequirements(parsedJob) {
-  const unmetRequirements = [];
-  const text = `${parsedJob.experience || ''} ${parsedJob.raw || ''}`.toLowerCase();
-
-  // Experience extraction
-  let minYears = null;
-  const expMatch = text.match(/(?:(\d+)(?:\s*[-–to]+\s*(\d+))?|\b(\d+)\+?)\s*(?:years?|yrs?)(?:\s*(?:of)?\s*experience)?/i);
-  if (expMatch) {
-    minYears = parseInt(expMatch[1] || expMatch[3], 10);
+  // F. Frontend Angular Web
+  if (/\b(?:angular)\b/i.test(titleLower)) {
+    return {
+      category: 'frontend_angular',
+      label: 'Angular Developer (Web)',
+      isUnrelated: false,
+      isUnsupportedTech: false
+    };
   }
 
-  // Check against candidate experience ceiling (Profile calibrated for mid-level 2-5 yrs)
-  if (minYears !== null && minYears >= 7) {
-    unmetRequirements.push(`Experience Mismatch: Job requires ${minYears}+ years (Candidate profile is mid-level: 2–5 years)`);
+  // G. Backend Node.js
+  if (/\b(?:node(?:\.?js)?|backend|back-end|api\s*developer|server-side)\b/i.test(titleLower)) {
+    return {
+      category: 'backend',
+      label: 'Node.js Backend Developer',
+      isUnrelated: false,
+      isUnsupportedTech: false
+    };
   }
 
-  // Work authorization / location check
-  if (/\b(?:us\s*citizens?\s*only|security\s*clearance|active\s*secret|must\s*be\s*located\s*in\s*uk)\b/i.test(text)) {
-    unmetRequirements.push('Specific work authorization / citizenship constraint detected');
+  // H. General Web / Frontend
+  if (/\b(?:frontend|front-end|web\s*developer|ui\s*developer|javascript\s*developer)\b/i.test(titleLower)) {
+    return {
+      category: 'general_web',
+      label: 'Web / Frontend Developer',
+      isUnrelated: false,
+      isUnsupportedTech: false
+    };
+  }
+
+  // I. Unrelated Roles (DevOps, QA, PHP, C++, .NET, Salesforce, Sales, etc.)
+  if (/\b(?:devops|qa|sdet|test\s*engineer|php|laravel|c\+\+|\.net|c#|salesforce|ruby|golang|go\s*developer)\b/i.test(titleLower)) {
+    return {
+      category: 'unrelated',
+      label: 'Unrelated Technology Role',
+      isUnrelated: true,
+      isUnsupportedTech: true,
+      reason: 'Role technology stack does not align with your Web/Node/React/Angular CVs.'
+    };
   }
 
   return {
-    minYears,
-    unmetRequirements,
-    isEligible: unmetRequirements.length === 0
+    category: 'general_web',
+    label: 'Software Developer',
+    isUnrelated: false,
+    isUnsupportedTech: false
   };
 }
 
-// 5. Main Scorer Function
-function scoreProfilesAdvanced(job) {
-  const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(job.raw, job.title);
-  const roleClassification = classifyRole(job.title, job.raw);
-  const mandatoryCheck = checkMandatoryRequirements(job);
+// 4. Experience Fit & Calibration (Target ~2 Years)
+function calibrateExperienceFit(jobExpStr = '', rawText = '', prefs = DEFAULT_USER_PREFERENCES) {
+  const text = `${jobExpStr} ${rawText}`;
+  const target = prefs.targetExperienceYears || 2;
+  const warnings = [];
 
-  const textLower = `${job.title} ${job.raw} ${allSkills.join(' ')}`.toLowerCase();
+  // Parse years from text (e.g., "2-4 years", "5+ years", "3 to 5 yrs", "8+ yrs")
+  const expMatch = text.match(/(\d+)(?:\s*(?:-|to)\s*(\d+))?\s*(?:\+)?\s*(?:years?|yrs?)/i);
+  
+  if (!expMatch) {
+    const isFresher = /\b(?:fresher|intern|entry\s*level|graduate|0\s*years?)\b/i.test(text);
+    if (isFresher) {
+      return {
+        score: 85,
+        status: 'Entry Level / Fresher',
+        isEligible: true,
+        warnings: []
+      };
+    }
+    return {
+      score: 70, // Neutral score for unstated experience
+      status: 'Unknown (not specified in post)',
+      isEligible: true,
+      warnings: []
+    };
+  }
+
+  const minYears = parseInt(expMatch[1], 10);
+  const maxYears = expMatch[2] ? parseInt(expMatch[2], 10) : minYears;
+
+  // Evaluation against target (~2 years):
+  // Perfect fit: jobs asking for 1-3, 2-3, 2-4, 1-4 years
+  if (minYears <= 3 && maxYears >= 1) {
+    return {
+      score: 100,
+      status: `Matches target (${minYears}-${maxYears} years, target ~${target} yrs)`,
+      isEligible: true,
+      warnings: []
+    };
+  }
+
+  // Freshers/0-1 years:
+  if (minYears === 0 || maxYears <= 1) {
+    return {
+      score: 85,
+      status: `Entry level (${minYears}-${maxYears} years)`,
+      isEligible: true,
+      warnings: []
+    };
+  }
+
+  // Moderate stretch: 4-5 years
+  if (minYears >= 4 && minYears < 5) {
+    warnings.push(`Experience stretch: requires ${minYears}+ years (your target is ~${target} years)`);
+    return {
+      score: 50,
+      status: `Experience stretch (${minYears}+ years)`,
+      isEligible: true,
+      warnings
+    };
+  }
+
+  // Severe mismatch: 5+ or 8+ years (Senior / Lead / Architect)
+  if (minYears >= 5) {
+    warnings.push(`Experience Mismatch: requires ${minYears}+ years (your target is ~${target} years)`);
+    return {
+      score: 15,
+      status: `Senior requirement (${minYears}+ years)`,
+      isEligible: false,
+      warnings
+    };
+  }
+
+  return {
+    score: 80,
+    status: `${minYears}-${maxYears} years`,
+    isEligible: true,
+    warnings: []
+  };
+}
+
+// 5. Location Fit & Remote Eligibility
+function calibrateLocationFit(jobLocation = '', rawText = '', prefs = DEFAULT_USER_PREFERENCES) {
+  const fullText = `${jobLocation} ${rawText}`.toLowerCase();
+  const preferred = (prefs.preferredLocations || DEFAULT_USER_PREFERENCES.preferredLocations).map(l => l.toLowerCase());
+  const warnings = [];
+
+  // Check remote / work from home
+  const isRemote = /\b(?:remote|work\s*from\s*home|wfh|anywhere|telecommute|pan\s*india)\b/i.test(fullText);
+  if (isRemote) {
+    return {
+      score: 100,
+      status: 'Remote eligible (100% fit)',
+      isEligible: true,
+      warnings: []
+    };
+  }
+
+  // If specific location given, check against preferred list
+  if (jobLocation && jobLocation.trim()) {
+    const locLower = jobLocation.toLowerCase();
+    const matchedCity = preferred.find(city => locLower.includes(city));
+    if (matchedCity) {
+      return {
+        score: 100,
+        status: `Preferred location (${jobLocation})`,
+        isEligible: true,
+        warnings: []
+      };
+    }
+
+    // On-site in an unsupported location
+    warnings.push(`Location constraint: On-site in ${jobLocation} (Preferred: Pune / Remote)`);
+    return {
+      score: 30,
+      status: `Outside preferred location (${jobLocation})`,
+      isEligible: true,
+      warnings
+    };
+  }
+
+  // Location unknown / not stated
+  return {
+    score: 70, // Neutral score, don't penalize missing info
+    status: 'Unknown (not specified in post)',
+    isEligible: true,
+    warnings: []
+  };
+}
+
+// Mandatory Requirement Checks (Legacy wrapper for compatibility)
+function checkMandatoryRequirements(job = {}, prefs = DEFAULT_USER_PREFERENCES) {
+  const expCheck = calibrateExperienceFit(job.experience || '', job.raw || '', prefs);
+  const locCheck = calibrateLocationFit(job.location || '', job.raw || '', prefs);
+
+  const unmetRequirements = [...expCheck.warnings, ...locCheck.warnings];
+  return {
+    isEligible: expCheck.isEligible && locCheck.isEligible,
+    unmetRequirements
+  };
+}
+
+// 6. Advanced Profile-Based Matching Algorithm
+// Weight Distribution:
+// - Required Skills: 45%
+// - Role / Tech Match: 25%
+// - Experience Fit: 15%
+// - Location Fit: 10%
+// - Preferred Skills: 5%
+// Total: 100%
+function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
+  const prefs = { ...DEFAULT_USER_PREFERENCES, ...userPrefs };
+  const rawText = String(job.raw || '');
+  const title = String(job.title || '');
+
+  const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(rawText, title);
+  const roleClassification = classifyRole(title, rawText);
+  const expFit = calibrateExperienceFit(job.experience || '', rawText, prefs);
+  const locFit = calibrateLocationFit(job.location || '', rawText, prefs);
 
   return PROFILES.map(profile => {
-    // A. Required Skills Alignment
-    const matchedRequired = requiredSkills.filter(s => profile.coreSkills.includes(s));
-    const missingRequired = requiredSkills.filter(s => !profile.coreSkills.includes(s));
+    // A. Required Skills Score (45%)
+    let matchedRequired = [];
+    let missingRequired = [];
+
+    if (requiredSkills.length > 0) {
+      matchedRequired = requiredSkills.filter(s => profile.coreSkills.includes(s));
+      missingRequired = requiredSkills.filter(s => !profile.coreSkills.includes(s));
+    } else {
+      matchedRequired = allSkills.filter(s => profile.coreSkills.includes(s));
+    }
+
     const reqScore = requiredSkills.length > 0
       ? (matchedRequired.length / requiredSkills.length) * 100
-      : 80;
+      : (matchedRequired.length > 0 ? 80 : 20);
 
-    // B. Preferred Skills Alignment
-    const matchedPreferred = preferredSkills.filter(s => profile.coreSkills.includes(s));
-    const missingPreferred = preferredSkills.filter(s => !profile.coreSkills.includes(s));
+    // B. Preferred Skills Score (5%)
+    let matchedPreferred = [];
+    let missingPreferred = [];
+    if (preferredSkills.length > 0) {
+      matchedPreferred = preferredSkills.filter(s => profile.coreSkills.includes(s));
+      missingPreferred = preferredSkills.filter(s => !profile.coreSkills.includes(s));
+    }
     const prefScore = preferredSkills.length > 0
       ? (matchedPreferred.length / preferredSkills.length) * 100
-      : 100;
+      : (profile.coreSkills.some(s => allSkills.includes(s)) ? 75 : 50);
 
-    // C. Role Classification Alignment
-    let roleScore = 50;
-    if (roleClassification.isUnrelated) {
+    // C. Role & Technology Match Score (25%)
+    let roleScore = 0;
+    const isSupportedRole = profile.supportedRoles.includes(roleClassification.category);
+
+    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+      // Severe mismatch: Python, React Native mobile, Java, etc.
       roleScore = 0;
+    } else if (profile.targetTitlesRegex.test(title)) {
+      roleScore = 100;
+    } else if (isSupportedRole) {
+      roleScore = 80;
+    } else if (roleClassification.category === 'general_web') {
+      roleScore = 65;
     } else {
-      switch (roleClassification.category) {
-        case 'backend':
-          roleScore = profile.id === 'nodejs' ? 100 : profile.id === 'fullstack' ? 70 : 15;
-          break;
-        case 'frontend_react':
-          roleScore = profile.id === 'react' ? 100 : profile.id === 'fullstack' ? 70 : 15;
-          break;
-        case 'frontend_angular':
-          roleScore = profile.id === 'angular' ? 100 : profile.id === 'fullstack' ? 65 : 15;
-          break;
-        case 'fullstack':
-          roleScore = profile.id === 'fullstack' ? 100 : (profile.id === 'nodejs' || profile.id === 'react') ? 65 : 50;
-          break;
-        default:
-          roleScore = 60;
-      }
+      roleScore = 20;
     }
 
-    // Direct title bonus if title regex matches
-    if (profile.targetTitlesRegex.test(job.title)) {
-      roleScore = Math.min(100, roleScore + 15);
+    // D. Experience Fit Score (15%)
+    const expScore = expFit.score;
+
+    // E. Location Fit Score (10%)
+    const locScore = locFit.score;
+
+    // F. Legacy Keyword Score (for reference display)
+    const legacyMatched = (profile.legacyKeywords || []).filter(kw => {
+      const reg = new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      return reg.test(rawText) || reg.test(title);
+    });
+    const legacyScore = Math.min(Math.round((legacyMatched.length / Math.max(profile.legacyKeywords.length * 0.4, 4)) * 100), 100);
+
+    // Weighted Total Score:
+    let finalScore = Math.round(
+      (reqScore * 0.45) +
+      (roleScore * 0.25) +
+      (expScore * 0.15) +
+      (locScore * 0.10) +
+      (prefScore * 0.05)
+    );
+
+    // Fundamental Mismatch Safeguard:
+    // If the role is fundamentally unrelated or an unsupported technology (Python, React Native Mobile, Java),
+    // a high score must NEVER hide the mismatch!
+    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+      finalScore = Math.min(finalScore, 28);
     }
 
-    // D. Experience Alignment
-    let expScore = 100;
-    if (mandatoryCheck.minYears !== null) {
-      if (mandatoryCheck.minYears >= 8) {
-        expScore = 15; // Severe penalty for 8+ years (lead/principal)
-      } else if (mandatoryCheck.minYears >= 6) {
-        expScore = 50; // Partial penalty
-      } else {
-        expScore = 100; // Perfect for 1-5 years
-      }
+    // Collect unmet requirements
+    const unmetRequirements = [];
+    if (roleClassification.isUnsupportedTech && roleClassification.reason) {
+      unmetRequirements.push(roleClassification.reason);
+    }
+    if (expFit.warnings.length) {
+      unmetRequirements.push(...expFit.warnings);
+    }
+    if (locFit.warnings.length) {
+      unmetRequirements.push(...locFit.warnings);
     }
 
-    // E. Weighted Composite Calculation:
-    // Required: 60%, Preferred: 20%, Role: 10%, Experience: 10%
-    let weightedScore = 0;
-    if (preferredSkills.length > 0) {
-      weightedScore = (reqScore * 0.60) + (prefScore * 0.20) + (roleScore * 0.10) + (expScore * 0.10);
-    } else {
-      weightedScore = (reqScore * 0.70) + (roleScore * 0.15) + (expScore * 0.15);
-    }
+    const isEligible = !roleClassification.isUnsupportedTech && expFit.isEligible;
 
-    // Penalties
-    if (roleClassification.isUnrelated) {
-      weightedScore = Math.min(22, weightedScore * 0.25);
-    }
-    if (mandatoryCheck.unmetRequirements.length > 0) {
-      weightedScore = Math.min(65, weightedScore * 0.85);
-    }
-
-    const finalScore = Math.min(99, Math.max(5, Math.round(weightedScore)));
-
-    // F. Legacy Keyword Score (kept for backwards compatibility)
-    const legacyMatched = profile.legacyKeywords.filter(k => textLower.includes(k.toLowerCase()));
-    let legacyScore = Math.round((legacyMatched.length / Math.max(profile.legacyKeywords.length * 0.36, 4)) * 100);
-    if (profile.id === 'react' && /react developer|frontend|front-end/i.test(job.title)) legacyScore += 18;
-    if (profile.id === 'nodejs' && /node|backend|back-end|api developer/i.test(job.title)) legacyScore += 18;
-    if (profile.id === 'angular' && /angular/i.test(job.title)) legacyScore += 22;
-    if (profile.id === 'fullstack' && /full.?stack|mern|mean/i.test(job.title)) legacyScore += 22;
-    legacyScore = Math.min(99, legacyScore);
-
-    // G. Explainable Summary Construction
+    // Build human-readable explainable summary
     const expParts = [];
     if (requiredSkills.length > 0) {
       expParts.push(`${matchedRequired.length}/${requiredSkills.length} required skills`);
+    } else {
+      expParts.push(`${matchedRequired.length} core skills matched`);
     }
+
     if (preferredSkills.length > 0) {
       expParts.push(`${matchedPreferred.length}/${preferredSkills.length} preferred`);
     }
-    expParts.push(`${roleClassification.label}`);
+
+    expParts.push(`Role: ${roleClassification.label}`);
+    expParts.push(`Exp: ${expFit.status}`);
+    expParts.push(`Loc: ${locFit.status}`);
 
     const explanation = expParts.join(' · ');
 
@@ -390,30 +609,42 @@ function scoreProfilesAdvanced(job) {
         requiredSkills: {
           total: requiredSkills.length,
           matched: matchedRequired,
-          missing: missingRequired
+          missing: missingRequired,
+          score: Math.round(reqScore)
         },
         preferredSkills: {
           total: preferredSkills.length,
           matched: matchedPreferred,
-          missing: missingPreferred
+          missing: missingPreferred,
+          score: Math.round(prefScore)
         },
-        roleAlignmentScore: Math.round(roleScore),
-        experienceAlignmentScore: Math.round(expScore)
+        roleMatch: {
+          category: roleClassification.category,
+          label: roleClassification.label,
+          score: Math.round(roleScore)
+        },
+        experienceFit: {
+          status: expFit.status,
+          score: Math.round(expScore)
+        },
+        locationFit: {
+          status: locFit.status,
+          score: Math.round(locScore)
+        }
       },
-      unmetRequirements: mandatoryCheck.unmetRequirements,
-      isEligible: mandatoryCheck.isEligible && !roleClassification.isUnrelated,
+      unmetRequirements,
+      isEligible,
       roleClassification: roleClassification.category,
       explanation
     };
   }).sort((a, b) => b.score - a.score);
 }
 
-// 6. Job Description Quality Validation & Parameter Verification
+// 7. Job Description Quality Validation
 function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
   const text = String(rawText || '').trim();
   const warnings = [];
 
-  // Minimum length check
   if (!text || text.length < 35) {
     return {
       isValid: false,
@@ -423,7 +654,6 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
     };
   }
 
-  // Job and tech indicator keywords
   const jobKeywords = /\b(?:hiring|job|opening|vacancy|role|position|developer|engineer|programmer|frontend|front-end|backend|back-end|full\s*stack|fullstack|software|intern|requirements?|responsibilities|experience|exp|skills?|stack|salary|ctc|apply|send\s*resume|send\s*cv|email|remote|hybrid|onsite|urgent|looking\s*for)\b/i;
   const techKeywords = /\b(?:node(?:\.?js)?|react(?:\.?js)?|angular|javascript|typescript|python|java|html|css|express|mongodb|sql|postgres|aws|docker|git|api|rest)\b/i;
 
@@ -439,7 +669,6 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
     };
   }
 
-  // Check detected parameters
   const title = parsed.title || '';
   const company = parsed.company || '';
   const email = parsed.email || '';
@@ -466,10 +695,9 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
   }
 
   if (!experience) {
-    warnings.push('Experience requirement not specified.');
+    warnings.push('Experience requirement not specified (marked as Unknown).');
   }
 
-  // Quality score formula
   let qualityScore = 30;
   if (title) qualityScore += 20;
   if (company) qualityScore += 15;
@@ -494,7 +722,7 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
   };
 }
 
-// 7. Role-Specific Professional Email Templates
+// 8. Role-Specific Professional Email Templates
 function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}) {
   const applicant = userSettings.name || process.env.USER_FULL_NAME || 'Lokesh Khankari';
   const phone = userSettings.phone || process.env.USER_PHONE || '+91 98765 43210';
@@ -505,7 +733,6 @@ function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}
   const companyGreeting = job.company ? ` at ${job.company}` : ' with your team';
   const profileId = rankingProfile.id || job.selectedProfileId || 'fullstack';
 
-  // Matched skill sentence construction
   const matchedReq = rankingProfile.breakdown?.requiredSkills?.matched || [];
   const matchedPref = rankingProfile.breakdown?.preferredSkills?.matched || [];
   const allMatched = [...new Set([...matchedReq, ...matchedPref])];
@@ -549,13 +776,15 @@ function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}
 
 module.exports = {
   CANONICAL_SKILLS,
+  DEFAULT_USER_PREFERENCES,
   PROFILES,
   extractCanonicalSkills,
   separateRequiredAndPreferredSkills,
   classifyRole,
+  calibrateExperienceFit,
+  calibrateLocationFit,
   checkMandatoryRequirements,
   scoreProfilesAdvanced,
   validateJobDescription,
   buildRoleSpecificEmail
 };
-

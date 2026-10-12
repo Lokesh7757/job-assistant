@@ -200,6 +200,34 @@ test('13. Role-specific email templates customize text per profile persona', () 
   assert.ok(angularEmail.body.includes('Angular, TypeScript, RxJS'), 'Angular email should highlight Angular stack');
 });
 
+// TEST 14: React Native Developer -> Must NOT match React Web, capped score <= 30%
+test('14. React Native Developer -> Flagged as mobile role, score capped <= 30%', () => {
+  const job = {
+    title: 'React Native Developer',
+    experience: '2-4 years',
+    raw: 'Hiring React Native Developer to build mobile applications for iOS and Android using React Native, Redux, and TypeScript.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  assert.ok(ranking[0].score <= 30, `Expected score <= 30 for React Native mobile role, got ${ranking[0].score}`);
+  assert.strictEqual(ranking[0].isEligible, false, 'Expected React Native to be marked ineligible for web profile');
+  assert.strictEqual(ranking[0].roleClassification, 'mobile_react_native', 'Expected mobile_react_native classification');
+  assert.ok(ranking[0].unmetRequirements.some(r => r.includes('mobile development')), 'Expected mobile warning');
+});
+
+// TEST 15: Python Developer -> Must NOT be inflated by overlapping words, capped <= 30%
+test('15. Python Developer -> Different tech stack, score capped <= 30%', () => {
+  const job = {
+    title: 'Senior Python Developer',
+    experience: '3 years',
+    raw: 'Looking for Python Developer with Django, FastAPI, PostgreSQL, and AWS.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  assert.ok(ranking[0].score <= 30, `Expected score <= 30 for Python role, got ${ranking[0].score}`);
+  assert.strictEqual(ranking[0].isEligible, false, 'Expected Python developer to be marked ineligible');
+  assert.strictEqual(ranking[0].roleClassification, 'python_dev', 'Expected python_dev classification');
+  assert.ok(ranking[0].unmetRequirements.some(r => r.includes('Python stack')), 'Expected Python warning');
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');
