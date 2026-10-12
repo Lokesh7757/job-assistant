@@ -205,21 +205,40 @@ function separateRequiredAndPreferredSkills(rawText = '', title = '') {
   const preferredSkills = extractCanonicalSkills(preferredLines.join('\n'));
   const allSkills = extractCanonicalSkills(text);
 
+  let finalRequired = requiredSkills;
+  let finalAll = allSkills;
+
   // If no explicit required section was split, all skills outside preferred are considered required
-  if (requiredSkills.length === 0) {
+  if (finalRequired.length === 0) {
     const generalSkills = extractCanonicalSkills(generalLines.join('\n') + '\n' + title);
     const nonPreferred = generalSkills.filter(s => !preferredSkills.includes(s));
-    return {
-      requiredSkills: nonPreferred.length > 0 ? nonPreferred : allSkills,
-      preferredSkills,
-      allSkills
-    };
+    finalRequired = nonPreferred.length > 0 ? nonPreferred : finalAll;
+  }
+
+  const combinedSearchText = `${title}\n${text}`;
+
+  // For MERN roles, compare the Full Stack CV against MongoDB, Express.js, React.js, and Node.js requirements
+  if (/\bmern\b/i.test(combinedSearchText)) {
+    const mernMandatory = ['MongoDB', 'Express', 'React', 'Node.js'];
+    mernMandatory.forEach(s => {
+      if (!finalRequired.includes(s)) finalRequired.push(s);
+      if (!finalAll.includes(s)) finalAll.push(s);
+    });
+  }
+
+  // For MEAN roles, compare the Full Stack CV against MongoDB, Express.js, Angular, and Node.js requirements
+  if (/\bmean\b/i.test(combinedSearchText)) {
+    const meanMandatory = ['MongoDB', 'Express', 'Angular', 'Node.js'];
+    meanMandatory.forEach(s => {
+      if (!finalRequired.includes(s)) finalRequired.push(s);
+      if (!finalAll.includes(s)) finalAll.push(s);
+    });
   }
 
   return {
-    requiredSkills,
+    requiredSkills: finalRequired,
     preferredSkills,
-    allSkills
+    allSkills: finalAll
   };
 }
 
@@ -527,7 +546,13 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
     if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
       // Severe mismatch: Python, React Native mobile, Java, etc.
       roleScore = 0;
-    } else if (profile.targetTitlesRegex.test(title)) {
+    } else if (
+      (roleClassification.category === 'fullstack' && profile.id === 'fullstack') ||
+      (roleClassification.category === 'backend' && profile.id === 'nodejs') ||
+      (roleClassification.category === 'frontend_react' && profile.id === 'react') ||
+      (roleClassification.category === 'frontend_angular' && profile.id === 'angular') ||
+      profile.targetTitlesRegex.test(title)
+    ) {
       roleScore = 100;
     } else if (isSupportedRole) {
       roleScore = 80;
@@ -580,6 +605,35 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
 
     const isEligible = !roleClassification.isUnsupportedTech && expFit.isEligible;
 
+    // Determine clear recommendation ('Apply' vs 'Do not apply') with explainable Why & Gaps
+    let recommendation = 'Apply';
+    let why = '';
+    let gaps = '';
+
+    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+      recommendation = 'Do not apply';
+      why = roleClassification.reason || `The position requires ${roleClassification.label}, which does not match the available CV profiles.`;
+    } else if (!expFit.isEligible) {
+      recommendation = 'Do not apply';
+      why = expFit.warnings[0] || `Substantial experience mismatch (${expFit.status}, target is ~${prefs.targetExperienceYears} years).`;
+    } else if (finalScore < 60) {
+      recommendation = 'Do not apply';
+      why = `Low overall alignment (${finalScore}%): insufficient match with ${profile.name} requirements.`;
+    } else {
+      recommendation = 'Apply';
+      const matchedList = matchedRequired.length > 0 ? matchedRequired : profile.coreSkills.slice(0, 3);
+      const matchedPhrase = matchedList.slice(0, 3).join(' and ');
+      why = `Strong ${matchedPhrase} match, suitable experience, and preferred location.`;
+    }
+
+    if (missingRequired.length > 0) {
+      gaps = `${missingRequired.join(', ')} is missing from the listed skills.`;
+    } else if (missingPreferred.length > 0) {
+      gaps = `${missingPreferred.join(', ')} is missing from preferred skills.`;
+    } else {
+      gaps = 'None. All detected skills match profile.';
+    }
+
     // Build human-readable explainable summary
     const expParts = [];
     if (requiredSkills.length > 0) {
@@ -604,6 +658,11 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       resumeFile: profile.resumeFile,
       displayName: profile.displayName,
       score: finalScore,
+      recommendation,
+      why,
+      gaps,
+      matchedSkills: [...new Set([...matchedRequired, ...matchedPreferred])],
+      missingSkills: missingRequired,
       legacyScore,
       breakdown: {
         requiredSkills: {
@@ -722,54 +781,78 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
   };
 }
 
-// 8. Role-Specific Professional Email Templates
+// 8. Role-Specific Professional Email Templates (Authentic Job Data)
 function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}) {
   const applicant = userSettings.name || process.env.USER_FULL_NAME || 'Lokesh Khankari';
-  const phone = userSettings.phone || process.env.USER_PHONE || '+91 98765 43210';
-  const linkedin = userSettings.linkedin || process.env.USER_LINKEDIN || 'https://linkedin.com/in/lokesh-khankari';
-  const portfolio = userSettings.portfolio || process.env.USER_PORTFOLIO || 'https://github.com/lokeshkhankari';
+  const phone = userSettings.phone || process.env.USER_PHONE || '+91 7757022230';
+  const email = userSettings.email || process.env.USER_EMAIL || 'lokeshrkhankari@gmail.com';
+  const linkedin = userSettings.linkedin || process.env.USER_LINKEDIN || 'https://www.linkedin.com/in/lokeshkhankari77/';
 
-  const roleTitle = job.title || 'Developer';
-  const companyGreeting = job.company ? ` at ${job.company}` : ' with your team';
+  const roleTitle = job.title ? job.title.trim() : 'Software Developer';
+  const companyPhrase = job.company && job.company.trim() ? ` at ${job.company.trim()}` : '';
   const profileId = rankingProfile.id || job.selectedProfileId || 'fullstack';
 
+  // Extract verified matched skills from the job posting
   const matchedReq = rankingProfile.breakdown?.requiredSkills?.matched || [];
   const matchedPref = rankingProfile.breakdown?.preferredSkills?.matched || [];
   const allMatched = [...new Set([...matchedReq, ...matchedPref])];
-  const skillsSentence = allMatched.length
-    ? ` Specifically, my hands-on background with ${allMatched.slice(0, 5).join(', ')} directly aligns with the core requirements outlined in your job posting.`
-    : '';
+
+  // Verified core stacks per persona to supplement matched skills authentically
+  const defaultSkillsMap = {
+    fullstack: ['Node.js', 'Express.js', 'MongoDB', 'React.js', 'Angular', 'REST APIs'],
+    nodejs: ['Node.js', 'Express.js', 'MongoDB', 'REST APIs'],
+    react: ['React.js', 'Next.js', 'Redux', 'TypeScript'],
+    angular: ['Angular', 'TypeScript', 'RxJS', 'PrimeNG']
+  };
+
+  const coreList = defaultSkillsMap[profileId] || defaultSkillsMap.fullstack;
+  const normalizedMatched = allMatched.map(s => {
+    if (s === 'Express') return 'Express.js';
+    if (s === 'React') return 'React.js';
+    return s;
+  });
+
+  const selectedSkills = [...new Set([...coreList, ...normalizedMatched])];
+
+  let skillsText = '';
+  if (selectedSkills.length === 1) {
+    skillsText = selectedSkills[0];
+  } else if (selectedSkills.length === 2) {
+    skillsText = `${selectedSkills[0]} and ${selectedSkills[1]}`;
+  } else {
+    skillsText = `${selectedSkills.slice(0, -1).join(', ')}, and ${selectedSkills[selectedSkills.length - 1]}`;
+  }
 
   const subject = `Application for ${roleTitle} – ${applicant}`;
+
+  let expParagraph = '';
+  switch (profileId) {
+    case 'fullstack':
+      expParagraph = `My experience includes full-stack web development using ${skillsText}. My background in API development, database integration, and AWS deployment aligns with the relevant requirements of this position.`;
+      break;
+    case 'nodejs':
+      expParagraph = `My experience includes backend web development using ${skillsText}. My background in API development, database integration, and cloud deployment aligns with the relevant requirements of this position.`;
+      break;
+    case 'react':
+      expParagraph = `My experience includes frontend web development using ${skillsText}. My background in responsive UI development, component architecture, and REST API integration aligns with the relevant requirements of this position.`;
+      break;
+    case 'angular':
+      expParagraph = `My experience includes frontend web development using ${skillsText}. My background in modular enterprise components, reactive state management, and REST API integration aligns with the relevant requirements of this position.`;
+      break;
+    default:
+      expParagraph = `My experience includes web development using ${skillsText}. My background in API development and database integration aligns with the relevant requirements of this position.`;
+      break;
+  }
 
   const contactBlock = [
     `Best regards,`,
     `${applicant}`,
-    phone ? `Phone: ${phone}` : '',
-    linkedin ? `LinkedIn: ${linkedin}` : '',
-    portfolio ? `Portfolio: ${portfolio}` : ''
+    phone,
+    email,
+    linkedin
   ].filter(Boolean).join('\n');
 
-  let body = '';
-
-  switch (profileId) {
-    case 'nodejs':
-      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Software Developer with professional experience building and maintaining production web applications using Node.js, Express.js, MongoDB, REST APIs, and modern backend architectures. My experience includes backend API development, authentication, database integration, and application deployment.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my relevant skills and experience could be a good fit for your team.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your organization.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
-      break;
-
-    case 'react':
-      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Frontend Developer specializing in React.js, Next.js, Redux, and modern JavaScript/TypeScript. My experience includes architecting responsive single-page applications, modular UI component libraries, client-side state management, and seamless REST API integrations.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my frontend engineering background aligns strongly with your technical needs.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your team.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
-      break;
-
-    case 'angular':
-      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Frontend Developer with focused experience building enterprise-grade web applications using Angular, TypeScript, RxJS, and PrimeNG. My work spans reactive forms, route guards, modular standalone components, state management, and optimized UI rendering.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my hands-on Angular expertise makes me a strong candidate for this role.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your team.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
-      break;
-
-    case 'fullstack':
-    default:
-      body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyGreeting}.\n\nI am a Full Stack Developer with end-to-end experience building and maintaining production web applications across Node.js, Express.js, MongoDB, and modern frontend frameworks (React & Angular). My experience bridges robust backend microservices/REST APIs, database optimization, and responsive user interfaces.${skillsSentence}\n\nBased on the requirements outlined in your job posting, I believe my full-stack engineering background fits your project requirements well.\n\nPlease find my resume attached for your review. I would appreciate the opportunity to discuss how I could contribute to your organization.\n\nThank you for your time and consideration.\n\n${contactBlock}`;
-      break;
-  }
+  const body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyPhrase}.\n\n${expParagraph}\n\nPlease find my relevant resume attached for your consideration. I would welcome the opportunity to discuss my experience and suitability for this role.\n\n${contactBlock}`;
 
   return { subject, body };
 }

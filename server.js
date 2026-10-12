@@ -223,9 +223,10 @@ function buildEmail(job, profile, userName) {
   loadEnvironment();
   const userSettings = {
     name: userName || cleanText(process.env.USER_FULL_NAME) || 'Lokesh Khankari',
-    phone: cleanText(process.env.USER_PHONE) || '+91 98765 43210',
-    linkedin: cleanText(process.env.USER_LINKEDIN) || 'https://linkedin.com/in/lokesh-khankari',
-    portfolio: cleanText(process.env.USER_PORTFOLIO) || 'https://github.com/lokeshkhankari'
+    phone: cleanText(process.env.USER_PHONE) || '+91 7757022230',
+    email: cleanText(process.env.USER_EMAIL) || 'lokeshrkhankari@gmail.com',
+    location: cleanText(process.env.USER_LOCATION) || 'Pune, Maharashtra',
+    linkedin: cleanText(process.env.USER_LINKEDIN) || 'https://www.linkedin.com/in/lokeshkhankari77/'
   };
   return buildRoleSpecificEmail(job, profile, userSettings);
 }
@@ -359,34 +360,51 @@ async function sendEmailForJob(job, customData = {}) {
   return { info, job, applicationRecord };
 }
 
-// Background Email Scheduler Worker (Runs every 20 seconds)
+// Core Scheduled Dispatcher (invoked by both local worker and external triggers)
+async function dispatchDueScheduledJobs() {
+  const results = { dispatched: 0, failed: 0, errors: [] };
+  try {
+    const dueJobs = await db.getDueScheduledJobs();
+    if (!dueJobs || dueJobs.length === 0) return results;
+
+    console.log(`⏰ Found ${dueJobs.length} scheduled email(s) ready for dispatch...`);
+    for (const item of dueJobs) {
+      // Duplicate-send protection: atomically claim the job before attempting to send
+      const claimedJob = await db.claimDueScheduledJob(item.id);
+      if (!claimedJob) {
+        // Already claimed by concurrent worker or cancelled
+        continue;
+      }
+
+      try {
+        console.log(`🚀 Dispatching scheduled email to ${claimedJob.recipient} for ${claimedJob.parsed?.title}...`);
+        await sendEmailForJob(claimedJob);
+        results.dispatched++;
+        console.log(`✅ Successfully sent scheduled email to ${claimedJob.recipient}`);
+      } catch (sendErr) {
+        console.error(`❌ Failed to send scheduled email for job ${claimedJob.id}:`, sendErr.message);
+        results.failed++;
+        results.errors.push({ id: claimedJob.id, error: sendErr.message });
+        claimedJob.status = 'Schedule failed';
+        claimedJob.failureReason = sendErr.message;
+        await db.saveJob(claimedJob);
+      }
+    }
+  } catch (err) {
+    console.error('Scheduled dispatch error:', err.message);
+  }
+  return results;
+}
+
+// Background Email Scheduler Worker (Runs every 20 seconds in persistent mode)
 let schedulerRunning = false;
 function startEmailScheduler() {
   if (schedulerRunning) return;
   schedulerRunning = true;
 
-  console.log('⏰ Background email scheduler initialized.');
-
+  console.log('⏰ Background email scheduler initialized (20s interval).');
   setInterval(async () => {
-    try {
-      const dueJobs = await db.getDueScheduledJobs();
-      if (dueJobs && dueJobs.length > 0) {
-        console.log(`⏰ Found ${dueJobs.length} scheduled email(s) ready for dispatch...`);
-        for (const job of dueJobs) {
-          try {
-            console.log(`🚀 Dispatching scheduled email to ${job.recipient} for ${job.parsed?.title}...`);
-            await sendEmailForJob(job);
-            console.log(`✅ Successfully sent scheduled email to ${job.recipient}`);
-          } catch (sendErr) {
-            console.error(`❌ Failed to send scheduled email for job ${job.id}:`, sendErr.message);
-            job.status = 'Schedule failed';
-            await db.saveJob(job);
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Scheduler tick error:', err.message);
-    }
+    await dispatchDueScheduledJobs();
   }, 20000);
 }
 
@@ -662,16 +680,41 @@ app.put('/api/jobs/:id', requireAuth, async (req, res) => {
   }
 });
 
-// Delete Job from MongoDB / local storage
+// Delete Job from MongoDB / local storage (Blocked for sent applications)
 app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
 
+    // Enforce Rule 6: Sent applications cannot be deleted from the pipeline
+    if (job.status === 'Email sent' || job.sentAt) {
+      return res.status(400).json({ error: 'Sent applications cannot be deleted from the job pipeline.' });
+    }
+
     await db.deleteJob(req.params.id);
     res.json({ ok: true, message: 'Job deleted successfully.', deletedId: req.params.id });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// External Cron Dispatch Trigger (For Vercel Cron or external pingers to reliably dispatch scheduled emails)
+app.all(['/api/scheduler/dispatch-due', '/api/cron/dispatch-due'], async (req, res) => {
+  try {
+    if (process.env.CRON_SECRET || process.env.APP_API_KEY) {
+      const authHeader = req.headers['authorization'] || '';
+      const queryKey = req.query.key || req.query.cronKey || '';
+      const expectedKey = process.env.CRON_SECRET || process.env.APP_API_KEY;
+      const isAuthorized = authHeader.includes(expectedKey) || queryKey === expectedKey;
+      if (!isAuthorized) {
+        return res.status(401).json({ error: 'Unauthorized cron dispatch request.' });
+      }
+    }
+
+    const summary = await dispatchDueScheduledJobs();
+    res.json({ ok: true, timestamp: new Date().toISOString(), ...summary });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

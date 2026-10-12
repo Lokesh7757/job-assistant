@@ -228,6 +228,70 @@ test('15. Python Developer -> Different tech stack, score capped <= 30%', () => 
   assert.ok(ranking[0].unmetRequirements.some(r => r.includes('Python stack')), 'Expected Python warning');
 });
 
+// TEST 16: Recommendation check: Node.js Developer returns "Apply" with clear Why & Gaps
+test('16. Recommendation check: Node.js Developer -> recommendation: "Apply" with Why and Gaps', () => {
+  const job = {
+    title: 'Node.js Developer',
+    experience: '2-4 years',
+    raw: 'Hiring: Node.js Developer\nRequired skills: Node.js, Express, MongoDB, REST APIs.\nPreferred skills: AWS.\nExperience: 2-4 years'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const best = ranking[0];
+  assert.strictEqual(best.recommendation, 'Apply', 'Expected recommendation to be Apply');
+  assert.ok(best.why.includes('Node.js') || best.why.includes('Strong'), 'Expected Why explanation');
+  assert.ok(best.gaps.length > 0, 'Expected Gaps explanation');
+});
+
+// TEST 17: Recommendation check: Java Developer returns "Do not apply" with Why reason
+test('17. Recommendation check: Java Developer -> recommendation: "Do not apply" with Why reason', () => {
+  const job = {
+    title: 'Senior Java Developer',
+    experience: '5+ years',
+    raw: 'Hiring Java Developer with Spring Boot, Hibernate, and Oracle database.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const best = ranking[0];
+  assert.strictEqual(best.recommendation, 'Do not apply', 'Expected recommendation to be Do not apply');
+  assert.ok(best.why.includes('Java') || best.why.includes('does not match'), 'Expected Why reason pointing out Java mismatch');
+});
+
+// TEST 18: Authentic Email generation uses actual job data format without placeholders
+test('18. Authentic Email body uses verified job data template', () => {
+  const { buildRoleSpecificEmail } = require('./matchingEngine');
+  const job = { title: 'Node.js Developer', company: 'MargERP' };
+  const rankingProfile = {
+    id: 'nodejs',
+    breakdown: { requiredSkills: { matched: ['Node.js', 'Express', 'MongoDB'] } }
+  };
+  const email = buildRoleSpecificEmail(job, rankingProfile, { name: 'Lokesh Khankari' });
+  assert.strictEqual(email.subject, 'Application for Node.js Developer – Lokesh Khankari');
+  assert.ok(email.body.includes('Dear Hiring Team,'));
+  assert.ok(email.body.includes('Node.js Developer position at MargERP'));
+  assert.ok(email.body.includes('Node.js, Express.js, MongoDB'));
+  assert.ok(email.body.includes('Best regards,\nLokesh Khankari'));
+});
+
+// TEST 19: Sent applications cannot be deleted (Enforced in db.deleteJob)
+test('19. Sent applications deletion protection throws error', async () => {
+  const { db } = require('./db');
+  const testJob = {
+    id: 'test-sent-job-999',
+    jobId: 'test-sent-job-999',
+    status: 'Email sent',
+    sentAt: new Date().toISOString(),
+    parsed: { title: 'Node.js Developer' }
+  };
+  await db.saveJob(testJob);
+
+  await assert.rejects(
+    async () => {
+      await db.deleteJob('test-sent-job-999');
+    },
+    /Sent applications cannot be deleted/i,
+    'Expected deleteJob to reject deletion of sent application'
+  );
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');

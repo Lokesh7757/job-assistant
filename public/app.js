@@ -308,6 +308,13 @@ function renderDashboardStats() {
   }
 }
 
+function formatScheduleToastDate(date) {
+  const d = date.getDate();
+  const m = date.toLocaleString('en-US', { month: 'short' });
+  const t = date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  return `${d} ${m} at ${t}`;
+}
+
 // 2. JOB FEED TAB
 function renderJobFeed() {
   const container = $('jobsFeedContainer');
@@ -344,7 +351,12 @@ function renderJobFeed() {
     const p = j.parsed || {};
     const selected = (j.ranking || []).find(x => x.id === j.selectedProfileId) || j.ranking?.[0] || {};
     const score = selected.score || 0;
-    const scoreClass = score >= 70 ? 'score-high' : score >= 40 ? 'score-med' : 'score-low';
+    const isSent = j.status === 'Email sent' || Boolean(j.sentAt);
+
+    // Authoritative Recommendation ("Apply" vs "Do not apply") & Explanations
+    const recommendation = selected.recommendation || (score >= 60 && selected.isEligible !== false ? 'Apply' : 'Do not apply');
+    const why = selected.why || (recommendation === 'Apply' ? 'Strong skill alignment, suitable experience, and preferred location.' : 'Low skill alignment or role mismatch with available CV profiles.');
+    const gaps = selected.gaps || '';
 
     // Required vs Preferred skills breakdown
     const reqMatched = (selected.breakdown?.requiredSkills?.matched || []).map(s => `<span class="skill-pill required-matched">✓ ${escapeHtml(s)}</span>`).join('');
@@ -389,9 +401,21 @@ function renderJobFeed() {
             </div>
           </div>
           <div style="text-align:right;">
-            <span class="score-badge ${scoreClass}">${score}% Weighted Match</span>
+            <span class="rec-badge ${recommendation === 'Apply' ? 'rec-apply' : 'rec-reject'}">
+              ${recommendation === 'Apply' ? '✓ Apply' : '✗ Do not apply'} · ${score}%
+            </span>
             ${selected.legacyScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">(Legacy Keyword: ${selected.legacyScore}%)</div>` : ''}
           </div>
+        </div>
+
+        <!-- Clear Recommendation Callout with Why & Gaps -->
+        <div class="rec-card ${recommendation === 'Apply' ? 'rec-card-apply' : 'rec-card-reject'}">
+          <div class="rec-card-title">
+            <strong class="rec-decision ${recommendation === 'Apply' ? 'text-apply' : 'text-reject'}">${recommendation}</strong>
+            <span class="rec-score-pill">${score}% Match</span>
+          </div>
+          <div class="rec-why"><strong>Why:</strong> ${escapeHtml(why)}</div>
+          ${gaps && gaps !== 'None. All detected skills match profile.' ? `<div class="rec-gaps"><strong>Gaps:</strong> ${escapeHtml(gaps)}</div>` : ''}
         </div>
 
         ${unmetHtml}
@@ -413,7 +437,7 @@ function renderJobFeed() {
             <button class="btn-secondary" onclick="openEditModal('${j.id}')" title="Edit extracted job fields">✏️ Edit</button>
             <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
             ${j.status !== 'Not relevant' ? `<button class="btn-muted" onclick="updateJobStatus('${j.id}', 'Not relevant')" title="Exclude from active pipeline">🚫 Not Relevant</button>` : `<button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Needs review')">Restore</button>`}
-            <button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>
+            ${!isSent ? `<button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>` : `<span class="locked-sent-tag">🔒 Sent (Protected)</span>`}
             ${j.sourceUrl ? `<a href="${escapeHtml(j.sourceUrl)}" target="_blank" rel="noreferrer" class="btn-text">Source ↗</a>` : ''}
           </div>
         </div>
@@ -677,7 +701,7 @@ $('analyzeBtn').addEventListener('click', async () => {
     await refresh();
 
     if (job.duplicate) {
-      showToast('This job post already exists in your feed. Loaded existing entry.', 'warning');
+      showToast('This job is already in your pipeline.', 'warning');
     } else {
       showToast('Job parsed & added to your pipeline.', 'success');
     }
@@ -840,8 +864,10 @@ $('actionBtn').addEventListener('click', async () => {
   const profileId = $('profileSelect').value;
 
   if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-    errBox.textContent = 'Please enter a valid HR recruiter email address.';
+    const valMsg = 'Please enter a valid recruiter email address.';
+    errBox.textContent = valMsg;
     errBox.classList.remove('hidden');
+    showToast(valMsg, 'warning');
     return;
   }
 
@@ -856,7 +882,7 @@ $('actionBtn').addEventListener('click', async () => {
       });
       closeModal();
       await refresh();
-      showToast('Application email sent successfully via Gmail!', 'success');
+      showToast('Application email sent successfully.', 'success');
     } else {
       $('actionBtnText').textContent = 'Queuing Schedule...';
       const scheduledAt = new Date($('scheduleDateTime').value);
@@ -869,11 +895,12 @@ $('actionBtn').addEventListener('click', async () => {
       });
       closeModal();
       await refresh();
-      showToast(`Application successfully scheduled for ${scheduledAt.toLocaleString()}!`, 'success');
+      showToast(`Email scheduled successfully for ${formatScheduleToastDate(scheduledAt)}.`, 'success');
     }
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
+    showToast('We couldn’t send the email. Please check your email configuration and try again.', 'error');
   } finally {
     $('actionBtn').disabled = false;
     setSendMode(sendMode);
@@ -979,6 +1006,11 @@ $('saveEditBtn')?.addEventListener('click', async () => {
 // DELETE JOB ACTION (Professional Confirmation Dialog)
 window.deleteJob = async id => {
   const j = jobs.find(x => x.id === id);
+  if (j && (j.status === 'Email sent' || j.sentAt)) {
+    showToast('Sent applications cannot be deleted from the job pipeline.', 'warning');
+    return;
+  }
+
   const title = j?.parsed?.title || 'this job';
   const isScheduled = j?.status === 'Scheduled';
 
@@ -1000,7 +1032,11 @@ window.deleteJob = async id => {
     showToast(`"${title}" was permanently deleted.`, 'success');
     await refresh();
   } catch (err) {
-    showToast(`Failed to delete: ${err.message}`, 'error');
+    if (err.message && err.message.includes('Sent applications cannot be deleted')) {
+      showToast('Sent applications cannot be deleted from the job pipeline.', 'warning');
+    } else {
+      showToast(`Failed to delete: ${err.message}`, 'error');
+    }
   }
 };
 

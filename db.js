@@ -227,6 +227,24 @@ const db = {
     );
   },
 
+  // Atomic claim to prevent duplicate sends across concurrent workers or triggers
+  async claimDueScheduledJob(id) {
+    if (isMongoConnected) {
+      const doc = await Job.findOneAndUpdate(
+        { jobId: id, status: 'Scheduled' },
+        { status: 'Sending' },
+        { new: true }
+      ).lean();
+      return doc ? { ...doc, id: doc.jobId } : null;
+    }
+    const local = readLocalData();
+    const job = local.jobs.find(j => (j.id === id || j.jobId === id) && j.status === 'Scheduled');
+    if (!job) return null;
+    job.status = 'Sending';
+    writeLocalData(local);
+    return job;
+  },
+
   async getTelegramOffset() {
     if (isMongoConnected) {
       const conf = await Job.findOne({ isTelegramConfig: true }).lean();
@@ -254,17 +272,23 @@ const db = {
       const query = mongoose.Types.ObjectId.isValid(id)
         ? { $or: [{ jobId: id }, { _id: id }] }
         : { jobId: id };
+      const job = await Job.findOne(query).lean();
+      if (!job) return false;
+      if (job.status === 'Email sent' || job.sentAt) {
+        throw new Error('Sent applications cannot be deleted from the job pipeline.');
+      }
       const res = await Job.findOneAndDelete(query).lean();
       return !!res;
     }
     const local = readLocalData();
-    const initialLen = local.jobs.length;
-    local.jobs = local.jobs.filter(j => j.id !== id && j.jobId !== id);
-    if (local.jobs.length !== initialLen) {
-      writeLocalData(local);
-      return true;
+    const job = local.jobs.find(j => j.id === id || j.jobId === id);
+    if (!job) return false;
+    if (job.status === 'Email sent' || job.sentAt) {
+      throw new Error('Sent applications cannot be deleted from the job pipeline.');
     }
-    return false;
+    local.jobs = local.jobs.filter(j => j.id !== id && j.jobId !== id);
+    writeLocalData(local);
+    return true;
   }
 };
 
