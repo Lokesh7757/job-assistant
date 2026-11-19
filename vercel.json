@@ -15,7 +15,7 @@
   "crons": [
     {
       "path": "/api/cron/dispatch-due",
-      "schedule": "* * * * *"
+      "schedule": "0 4 * * *"
     }
   ]
 }

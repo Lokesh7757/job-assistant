@@ -5,6 +5,7 @@
   "description": "Personal Telegram job collector, CV matcher, and Gmail email assistant",
   "main": "server.js",
   "scripts": {
+    "build": "node -e \"console.log('Build ready')\"",
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node test-matcher.js",
