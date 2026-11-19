@@ -22,7 +22,10 @@ const JobSchema = new mongoose.Schema({
     salary: String,
     email: String,
     url: String,
+    linkedinUrl: String,
     skills: [String],
+    requiredSkills: [String],
+    preferredSkills: [String],
     raw: String
   },
   ranking: [{
@@ -42,13 +45,27 @@ const JobSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['Needs review', 'Saved', 'Scheduled', 'Email sent', 'Applied manually', 'Interview', 'Rejected', 'Not relevant', 'Schedule failed'],
+    enum: [
+      'Needs review',
+      'Saved',
+      'Scheduled',
+      'Sending',
+      'Email sent',
+      'Schedule failed',
+      'Ambiguous',
+      'Applied manually',
+      'Interview',
+      'Rejected',
+      'Not relevant'
+    ],
     default: 'Needs review',
     index: true
   },
   scheduledAt: { type: Date, default: null, index: true },
   sentAt: { type: Date, default: null },
   messageId: { type: String, default: '' },
+  failureReason: { type: String, default: '' },
+  linkedinUrl: { type: String, default: '' },
   fingerprint: { type: String, index: true },
   isTelegramConfig: { type: Boolean, default: false },
   telegramOffset: { type: Number, default: 0 }
@@ -66,20 +83,94 @@ const ApplicationSchema = new mongoose.Schema({
   messageId: String
 }, { timestamps: true });
 
+const EmailAttemptSchema = new mongoose.Schema({
+  attemptId: { type: String, required: true, unique: true, index: true },
+  jobId: { type: String, required: true, index: true },
+  idempotencyKey: { type: String, required: true, unique: true, index: true },
+  recipient: { type: String, required: true },
+  subject: String,
+  status: {
+    type: String,
+    enum: ['in_flight', 'delivered', 'failed', 'ambiguous'],
+    default: 'in_flight',
+    index: true
+  },
+  startedAt: { type: Date, default: Date.now },
+  completedAt: { type: Date, default: null },
+  providerMessageId: { type: String, default: '' },
+  error: { type: String, default: '' }
+}, { timestamps: true });
+EmailAttemptSchema.index({ idempotencyKey: 1 }, { unique: true });
+EmailAttemptSchema.index({ jobId: 1, startedAt: -1 });
+
+const ScheduledEventSchema = new mongoose.Schema({
+  eventId: { type: String, required: true, unique: true, index: true },
+  jobId: { type: String, required: true, index: true },
+  scheduledAt: { type: Date, required: true, index: true },
+  status: {
+    type: String,
+    enum: ['pending', 'claimed', 'processed', 'cancelled'],
+    default: 'pending',
+    index: true
+  },
+  retryCount: { type: Number, default: 0 },
+  payload: { type: mongoose.Schema.Types.Mixed, default: {} },
+  lastError: { type: String, default: '' }
+}, { timestamps: true });
+ScheduledEventSchema.index({ status: 1, scheduledAt: 1 });
+
+const ActivityLogSchema = new mongoose.Schema({
+  logId: { type: String, required: true, unique: true, index: true },
+  entityType: { type: String, required: true, index: true }, // 'job' | 'scheduled_event' | 'email_attempt' | 'application'
+  entityId: { type: String, required: true, index: true },
+  action: { type: String, required: true }, // 'created' | 'scheduled' | 'cancelled' | 'dispatched' | 'reconciled' | 'deleted'
+  details: { type: mongoose.Schema.Types.Mixed, default: {} },
+  performedBy: { type: String, default: 'system' }, // 'user' | 'scheduler' | 'watchdog'
+  timestamp: { type: Date, default: Date.now, index: true }
+}, { timestamps: true });
+ActivityLogSchema.index({ entityId: 1, timestamp: -1 });
+
+const SystemHealthSchema = new mongoose.Schema({
+  component: { type: String, required: true, unique: true, index: true },
+  lastHeartbeat: { type: Date, default: Date.now },
+  metrics: { type: mongoose.Schema.Types.Mixed, default: {} },
+  details: { type: String, default: '' }
+}, { timestamps: true });
+
 const Job = mongoose.model('Job', JobSchema);
 const Application = mongoose.model('Application', ApplicationSchema);
+const EmailAttempt = mongoose.model('EmailAttempt', EmailAttemptSchema);
+const ScheduledEvent = mongoose.model('ScheduledEvent', ScheduledEventSchema);
+const ActivityLog = mongoose.model('ActivityLog', ActivityLogSchema);
+const SystemHealth = mongoose.model('SystemHealth', SystemHealthSchema);
 
-// ── Local JSON File Helpers (Fallback) ──────────────────────────────────────
+// ── Local JSON File Helpers (Fallback for Development Only) ──────────────────
+
+function assertDurableStorage() {
+  if (process.env.NODE_ENV === 'production' && !isMongoConnected) {
+    throw new Error('DURABLE_STORAGE_UNAVAILABLE: MongoDB Atlas connection required in production mode. Local JSON fallback disabled.');
+  }
+}
 
 function readLocalData() {
+  assertDurableStorage();
   try {
     return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   } catch {
-    return { jobs: [], applications: [], telegramOffset: 0 };
+    return {
+      jobs: [],
+      applications: [],
+      emailAttempts: [],
+      scheduledEvents: [],
+      activityLogs: [],
+      systemHealth: {},
+      telegramOffset: 0
+    };
   }
 }
 
 function writeLocalData(data) {
+  assertDurableStorage();
   const tempPath = `${DATA_FILE}.tmp.${Date.now()}`;
   fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tempPath, DATA_FILE);
@@ -137,28 +228,52 @@ async function initDatabase() {
   }
 }
 
+// IST display helper (server-side, used when returning jobs)
+function toISTDisplay(date) {
+  if (!date) return '';
+  return new Date(date).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  });
+}
+
+function withISTFields(j) {
+  return {
+    ...j,
+    scheduledAtIST: j.scheduledAt ? toISTDisplay(j.scheduledAt) : '',
+    sentAtIST: j.sentAt ? toISTDisplay(j.sentAt) : ''
+  };
+}
+
 // ── Unified Database Access Layer ────────────────────────────────────────────
 
 const db = {
   Job,
   Application,
+  EmailAttempt,
+  ScheduledEvent,
+  ActivityLog,
+  SystemHealth,
   isConnected: () => isMongoConnected,
   getConnectionError: () => mongoConnectionError,
+  assertDurableStorage,
 
   async getAllJobs() {
     if (isMongoConnected) {
       const list = await Job.find().sort({ createdAt: -1 }).lean();
-      return list.map(j => ({ ...j, id: j.jobId }));
+      return list.map(j => withISTFields({ ...j, id: j.jobId }));
     }
-    return readLocalData().jobs;
+    return readLocalData().jobs.map(withISTFields);
   },
 
   async getJobById(id) {
     if (isMongoConnected) {
       const j = await Job.findOne({ jobId: id }).lean();
-      return j ? { ...j, id: j.jobId } : null;
+      return j ? withISTFields({ ...j, id: j.jobId }) : null;
     }
-    return readLocalData().jobs.find(j => j.id === id) || null;
+    const j = readLocalData().jobs.find(j => j.id === id) || null;
+    return j ? withISTFields(j) : null;
   },
 
   async saveJob(jobData) {
@@ -168,7 +283,7 @@ const db = {
         { ...jobData, jobId: jobData.id || jobData.jobId },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       ).lean();
-      return { ...doc, id: doc.jobId };
+      return withISTFields({ ...doc, id: doc.jobId });
     }
 
     const local = readLocalData();
@@ -179,7 +294,7 @@ const db = {
       local.jobs.unshift(jobData);
     }
     writeLocalData(local);
-    return jobData;
+    return withISTFields(jobData);
   },
 
   async findExistingJob(fingerprint) {
@@ -211,20 +326,20 @@ const db = {
   async getScheduledJobs() {
     if (isMongoConnected) {
       const list = await Job.find({ status: 'Scheduled' }).sort({ scheduledAt: 1 }).lean();
-      return list.map(j => ({ ...j, id: j.jobId }));
+      return list.map(j => withISTFields({ ...j, id: j.jobId }));
     }
-    return readLocalData().jobs.filter(j => j.status === 'Scheduled');
+    return readLocalData().jobs.filter(j => j.status === 'Scheduled').map(withISTFields);
   },
 
   async getDueScheduledJobs() {
     const now = new Date();
     if (isMongoConnected) {
       const list = await Job.find({ status: 'Scheduled', scheduledAt: { $lte: now } }).lean();
-      return list.map(j => ({ ...j, id: j.jobId }));
+      return list.map(j => withISTFields({ ...j, id: j.jobId }));
     }
     return readLocalData().jobs.filter(
       j => j.status === 'Scheduled' && j.scheduledAt && new Date(j.scheduledAt) <= now
-    );
+    ).map(withISTFields);
   },
 
   // Atomic claim to prevent duplicate sends across concurrent workers or triggers
@@ -235,14 +350,14 @@ const db = {
         { status: 'Sending' },
         { new: true }
       ).lean();
-      return doc ? { ...doc, id: doc.jobId } : null;
+      return doc ? withISTFields({ ...doc, id: doc.jobId }) : null;
     }
     const local = readLocalData();
     const job = local.jobs.find(j => (j.id === id || j.jobId === id) && j.status === 'Scheduled');
     if (!job) return null;
     job.status = 'Sending';
     writeLocalData(local);
-    return job;
+    return withISTFields(job);
   },
 
   async getTelegramOffset() {
@@ -289,6 +404,262 @@ const db = {
     local.jobs = local.jobs.filter(j => j.id !== id && j.jobId !== id);
     writeLocalData(local);
     return true;
+  },
+
+  // ── Durable Email Attempts (Outbox / Idempotency Pattern) ───────────────────
+  async createEmailAttempt(data) {
+    if (isMongoConnected) {
+      return await EmailAttempt.create(data);
+    }
+    const local = readLocalData();
+    local.emailAttempts = local.emailAttempts || [];
+    const exists = local.emailAttempts.find(a => a.idempotencyKey === data.idempotencyKey);
+    if (exists) {
+      const err = new Error(`E11000 duplicate key error: idempotencyKey ${data.idempotencyKey} already exists`);
+      err.code = 11000;
+      throw err;
+    }
+    local.emailAttempts.push(data);
+    writeLocalData(local);
+    return data;
+  },
+
+  async findEmailAttempt(idempotencyKey) {
+    if (isMongoConnected) {
+      return await EmailAttempt.findOne({ idempotencyKey }).lean();
+    }
+    const local = readLocalData();
+    return (local.emailAttempts || []).find(a => a.idempotencyKey === idempotencyKey) || null;
+  },
+
+  async completeEmailAttempt(idempotencyKey, updateData) {
+    if (isMongoConnected) {
+      return await EmailAttempt.findOneAndUpdate(
+        { idempotencyKey },
+        { ...updateData, completedAt: new Date() },
+        { new: true }
+      ).lean();
+    }
+    const local = readLocalData();
+    local.emailAttempts = local.emailAttempts || [];
+    const idx = local.emailAttempts.findIndex(a => a.idempotencyKey === idempotencyKey);
+    if (idx >= 0) {
+      local.emailAttempts[idx] = {
+        ...local.emailAttempts[idx],
+        ...updateData,
+        completedAt: new Date().toISOString()
+      };
+      writeLocalData(local);
+      return local.emailAttempts[idx];
+    }
+    return null;
+  },
+
+  // ── System Health & Scheduler Heartbeats ───────────────────────────────────
+  async recordHeartbeat(component, metrics = {}, details = '') {
+    if (isMongoConnected) {
+      return await SystemHealth.findOneAndUpdate(
+        { component },
+        { lastHeartbeat: new Date(), metrics, details },
+        { upsert: true, new: true }
+      ).lean();
+    }
+    const local = readLocalData();
+    local.systemHealth = local.systemHealth || {};
+    local.systemHealth[component] = {
+      lastHeartbeat: new Date().toISOString(),
+      metrics,
+      details
+    };
+    writeLocalData(local);
+    return local.systemHealth[component];
+  },
+
+  async getSystemHealth() {
+    if (isMongoConnected) {
+      return await SystemHealth.find().lean();
+    }
+    const local = readLocalData();
+    return Object.entries(local.systemHealth || {}).map(([component, val]) => ({
+      component,
+      ...val
+    }));
+  },
+
+  // ── Reconcile In-Flight & Stuck Jobs (Crash / Timeout Recovery) ──────────────
+  async reconcileStuckJobs(timeoutMs = 5 * 60 * 1000) {
+    const threshold = new Date(Date.now() - timeoutMs);
+    const results = { reconciledJobs: 0, reconciledAttempts: 0 };
+
+    if (isMongoConnected) {
+      // 1. Reconcile Jobs stuck in 'Sending'
+      const stuckJobs = await Job.find({
+        status: 'Sending',
+        updatedAt: { $lte: threshold }
+      });
+      for (const j of stuckJobs) {
+        j.status = 'Ambiguous';
+        j.failureReason = 'Dispatch timed out or server restarted while in-flight. Marked Ambiguous to prevent duplicate delivery.';
+        await j.save();
+        results.reconciledJobs++;
+      }
+
+      // 2. Reconcile EmailAttempts stuck in 'in_flight'
+      const stuckAttempts = await EmailAttempt.find({
+        status: 'in_flight',
+        startedAt: { $lte: threshold }
+      });
+      for (const a of stuckAttempts) {
+        a.status = 'ambiguous';
+        a.error = 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.';
+        a.completedAt = new Date();
+        await a.save();
+        results.reconciledAttempts++;
+      }
+      return results;
+    }
+
+    const local = readLocalData();
+    let modified = false;
+    (local.jobs || []).forEach(j => {
+      if (j.status === 'Sending') {
+        const updated = j.updatedAt ? new Date(j.updatedAt) : new Date(j.createdAt || 0);
+        if (updated <= threshold) {
+          j.status = 'Ambiguous';
+          j.failureReason = 'Dispatch timed out or server restarted while in-flight. Marked Ambiguous to prevent duplicate delivery.';
+          results.reconciledJobs++;
+          modified = true;
+        }
+      }
+    });
+
+    (local.emailAttempts || []).forEach(a => {
+      if (a.status === 'in_flight') {
+        const started = a.startedAt ? new Date(a.startedAt) : new Date(0);
+        if (started <= threshold) {
+          a.status = 'ambiguous';
+          a.error = 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.';
+          a.completedAt = new Date().toISOString();
+          results.reconciledAttempts++;
+          modified = true;
+        }
+      }
+    });
+
+    if (modified) writeLocalData(local);
+    return results;
+  },
+
+  // ── Scheduled Events (Transactional Outbox Core) ───────────────────────────
+  async createScheduledEvent(eventData) {
+    if (isMongoConnected) {
+      return await ScheduledEvent.create(eventData);
+    }
+    const local = readLocalData();
+    local.scheduledEvents = local.scheduledEvents || [];
+    local.scheduledEvents.push(eventData);
+    writeLocalData(local);
+    return eventData;
+  },
+
+  async getDueScheduledEvents() {
+    const now = new Date();
+    if (isMongoConnected) {
+      return await ScheduledEvent.find({
+        status: 'pending',
+        scheduledAt: { $lte: now }
+      }).sort({ scheduledAt: 1 }).lean();
+    }
+    const local = readLocalData();
+    return (local.scheduledEvents || []).filter(
+      e => e.status === 'pending' && e.scheduledAt && new Date(e.scheduledAt) <= now
+    );
+  },
+
+  async claimScheduledEvent(eventId) {
+    if (isMongoConnected) {
+      return await ScheduledEvent.findOneAndUpdate(
+        { eventId, status: 'pending' },
+        { status: 'claimed' },
+        { new: true }
+      ).lean();
+    }
+    const local = readLocalData();
+    const evt = (local.scheduledEvents || []).find(e => e.eventId === eventId && e.status === 'pending');
+    if (!evt) return null;
+    evt.status = 'claimed';
+    writeLocalData(local);
+    return evt;
+  },
+
+  async completeScheduledEvent(eventId, status = 'processed', lastError = '') {
+    if (isMongoConnected) {
+      return await ScheduledEvent.findOneAndUpdate(
+        { eventId },
+        { status, lastError, updatedAt: new Date() },
+        { new: true }
+      ).lean();
+    }
+    const local = readLocalData();
+    const evt = (local.scheduledEvents || []).find(e => e.eventId === eventId);
+    if (!evt) return null;
+    evt.status = status;
+    evt.lastError = lastError;
+    writeLocalData(local);
+    return evt;
+  },
+
+  async cancelScheduledEventsForJob(jobId) {
+    if (isMongoConnected) {
+      return await ScheduledEvent.updateMany(
+        { jobId, status: 'pending' },
+        { status: 'cancelled' }
+      );
+    }
+    const local = readLocalData();
+    let count = 0;
+    (local.scheduledEvents || []).forEach(e => {
+      if (e.jobId === jobId && e.status === 'pending') {
+        e.status = 'cancelled';
+        count++;
+      }
+    });
+    if (count > 0) writeLocalData(local);
+    return { modifiedCount: count };
+  },
+
+  // ── Auditable Activity Logs ────────────────────────────────────────────────
+  async logActivity({ entityType, entityId, action, details = {}, performedBy = 'system' }) {
+    const logData = {
+      logId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      entityType,
+      entityId,
+      action,
+      details,
+      performedBy,
+      timestamp: new Date()
+    };
+    if (isMongoConnected) {
+      return await ActivityLog.create(logData);
+    }
+    const local = readLocalData();
+    local.activityLogs = local.activityLogs || [];
+    local.activityLogs.unshift(logData);
+    if (local.activityLogs.length > 500) local.activityLogs = local.activityLogs.slice(0, 500);
+    writeLocalData(local);
+    return logData;
+  },
+
+  async getActivityLogs(entityId = null, limit = 50) {
+    if (isMongoConnected) {
+      const query = entityId ? { entityId } : {};
+      return await ActivityLog.find(query).sort({ timestamp: -1 }).limit(limit).lean();
+    }
+    const local = readLocalData();
+    const list = entityId
+      ? (local.activityLogs || []).filter(l => l.entityId === entityId)
+      : (local.activityLogs || []);
+    return list.slice(0, limit);
   }
 };
 

@@ -109,6 +109,16 @@ async function api(url, options = {}) {
   return data;
 }
 
+// IST display helper (browser-side: Asia/Kolkata)
+function toISTDisplay(isoString) {
+  if (!isoString) return '';
+  return new Date(isoString).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  });
+}
+
 // Mobile Sidebar Controls
 function toggleSidebar() {
   $('appSidebar')?.classList.toggle('open');
@@ -383,6 +393,45 @@ function renderJobFeed() {
     if (j.status === 'Scheduled') statusClass = 'scheduled';
     if (j.status === 'Email sent') statusClass = 'sent';
     if (j.status === 'Not relevant') statusClass = 'not-relevant';
+    if (j.status === 'Schedule failed') statusClass = 'failed';
+    if (j.status === 'Ambiguous') statusClass = 'ambiguous';
+    if (j.status === 'Sending') statusClass = 'sending';
+
+    // Scheduled time in IST
+    const scheduledTimeIST = j.scheduledAt
+      ? (j.scheduledAtIST || toISTDisplay(j.scheduledAt))
+      : '';
+
+    // Sent time in IST
+    const sentTimeIST = j.sentAt
+      ? (j.sentAtIST || toISTDisplay(j.sentAt))
+      : '';
+
+    // Schedule failed / Ambiguous banner with reason + action buttons
+    const failureBannerHtml = j.status === 'Schedule failed' && j.failureReason
+      ? `<div class="failure-banner">❌ <strong>Schedule failed:</strong> ${escapeHtml(j.failureReason)} <button class="btn-primary btn-sm" onclick="openEmailModal('${j.id}')">Retry</button></div>`
+      : j.status === 'Ambiguous'
+      ? `<div class="failure-banner" style="background:#fffbeb; border-color:#fde68a; color:#92400e;">
+           <span>⚠️ <strong>Dispatch Ambiguous:</strong> Transmission interrupted or timed out. Check Gmail Sent folder.</span>
+           <div style="display:inline-flex; gap:6px; margin-left:auto;">
+             <button class="btn-primary btn-sm" style="background:#10b981; border-color:#059669;" onclick="reconcileJob('${j.id}', 'confirm_delivered')">✅ Confirm Delivered</button>
+             <button class="btn-secondary btn-sm" onclick="reconcileJob('${j.id}', 'retry_schedule')">🔁 Reschedule</button>
+             <button class="btn-muted btn-sm" onclick="reconcileJob('${j.id}', 'mark_cancelled')">Cancel</button>
+           </div>
+         </div>`
+      : '';
+
+    // LinkedIn / source link
+    const jobLink = j.linkedinUrl || j.sourceUrl || (p.url && p.url.includes('linkedin') ? p.url : '') || j.sourceUrl;
+    const isLinkedIn = jobLink && /linkedin\.com/i.test(jobLink);
+    const jobLinkHtml = jobLink
+      ? `<a href="${escapeHtml(jobLink)}" target="_blank" rel="noreferrer" class="btn-text linkedin-link">${isLinkedIn ? '🔗 View on LinkedIn' : '🌐 View Source'} ↗</a>`
+      : '';
+
+    // Copy/Share link button
+    const copyLinkHtml = jobLink
+      ? `<button class="btn-secondary btn-sm" onclick="copyJobLink('${escapeHtml(jobLink)}')" title="Copy job link">📋 Copy Link</button>`
+      : '';
 
     const warningsHtml = (j.validationWarnings && j.validationWarnings.length)
       ? `<div class="validation-warnings-list" style="margin-top:8px; margin-bottom:8px; padding:6px 10px;">${j.validationWarnings.map(w => `<div class="warning-item" style="font-size:11px;">⚠️ ${escapeHtml(w)}</div>`).join('')}</div>`
@@ -413,11 +462,14 @@ function renderJobFeed() {
           <div class="rec-card-title">
             <strong class="rec-decision ${recommendation === 'Apply' ? 'text-apply' : 'text-reject'}">${recommendation}</strong>
             <span class="rec-score-pill">${score}% Match</span>
+            ${selected.breakdown?.roleMatch?.score !== undefined ? `<span class="rec-score-pill" style="background:var(--bg-secondary);">Role: ${selected.breakdown.roleMatch.score}% · Overall: ${score}%</span>` : ''}
+            ${selected.confidence ? `<span class="rec-score-pill confidence-pill confidence-${escapeHtml(selected.confidence.level.toLowerCase())}">🎯 ${escapeHtml(selected.confidence.level)} Confidence</span>` : ''}
           </div>
           <div class="rec-why"><strong>Why:</strong> ${escapeHtml(why)}</div>
           ${gaps && gaps !== 'None. All detected skills match profile.' ? `<div class="rec-gaps"><strong>Gaps:</strong> ${escapeHtml(gaps)}</div>` : ''}
         </div>
 
+        ${failureBannerHtml}
         ${unmetHtml}
         ${warningsHtml}
         <div class="skill-pills">${skillsHtml}</div>
@@ -427,18 +479,20 @@ function renderJobFeed() {
         <div class="job-footer">
           <div>
             <span class="status-tag ${statusClass}">${escapeHtml(j.status || 'Needs review')}</span>
-            ${j.scheduledAt ? `<span style="font-size:12px; color:var(--brand-primary); margin-left:8px; font-weight:600;">Sends: ${new Date(j.scheduledAt).toLocaleString()}</span>` : ''}
+            ${scheduledTimeIST ? `<span style="font-size:12px; color:var(--brand-primary); margin-left:8px; font-weight:600;">⏰ Scheduled: ${escapeHtml(scheduledTimeIST)} IST</span>` : ''}
+            ${sentTimeIST ? `<span style="font-size:12px; color:var(--color-emerald); margin-left:8px;">✅ Sent: ${escapeHtml(sentTimeIST)} IST</span>` : ''}
           </div>
 
           <div class="job-actions">
             <button class="btn-primary" onclick="openEmailModal('${j.id}')">
-              <span>${j.status === 'Scheduled' ? 'Edit / Reschedule' : 'Prepare & Send / Schedule'}</span>
+              <span>${j.status === 'Scheduled' ? 'Edit / Reschedule' : j.status === 'Schedule failed' ? '🔁 Retry Schedule' : 'Prepare & Send / Schedule'}</span>
             </button>
             <button class="btn-secondary" onclick="openEditModal('${j.id}')" title="Edit extracted job fields">✏️ Edit</button>
             <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
             ${j.status !== 'Not relevant' ? `<button class="btn-muted" onclick="updateJobStatus('${j.id}', 'Not relevant')" title="Exclude from active pipeline">🚫 Not Relevant</button>` : `<button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Needs review')">Restore</button>`}
             ${!isSent ? `<button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>` : `<span class="locked-sent-tag">🔒 Sent (Protected)</span>`}
-            ${j.sourceUrl ? `<a href="${escapeHtml(j.sourceUrl)}" target="_blank" rel="noreferrer" class="btn-text">Source ↗</a>` : ''}
+            ${jobLinkHtml}
+            ${copyLinkHtml}
           </div>
         </div>
       </article>
@@ -457,7 +511,8 @@ function renderScheduledQueue() {
   container.innerHTML = scheduledJobs.map(s => {
     const p = s.parsed || {};
     const scheduledDate = new Date(s.scheduledAt);
-    const timeFormatted = scheduledDate.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    // Show IST time
+    const timeIST = s.scheduledAtIST || toISTDisplay(s.scheduledAt);
     const countdown = getCountdownString(scheduledDate);
 
     return `
@@ -468,9 +523,12 @@ function renderScheduledQueue() {
             To: <strong>${escapeHtml(s.recipient || 'HR Recruiter')}</strong> · CV: ${escapeHtml(s.selectedResumeFile || 'Resume PDF')}
           </div>
           <div class="scheduled-timing">
-            <span>📅 Dispatches: <strong>${escapeHtml(timeFormatted)}</strong></span>
+            <span>📅 Dispatches: <strong>${escapeHtml(timeIST)} IST</strong></span>
             <span class="countdown-badge">${escapeHtml(countdown)}</span>
           </div>
+          ${s.status === 'Schedule failed' && s.failureReason
+            ? `<div class="failure-banner" style="margin-top:8px;">❌ <strong>Last attempt failed:</strong> ${escapeHtml(s.failureReason)}</div>`
+            : ''}
         </div>
 
         <div style="display:flex; gap:10px;">
@@ -620,7 +678,9 @@ function renderValidationPreview(val) {
   $('valParamLoc').textContent = p.location || '(Location not stated)';
   
   const topProfile = val.ranking?.[0];
-  $('valParamMatch').textContent = topProfile ? `${topProfile.name} (${topProfile.score}%)` : '—';
+  $('valParamMatch').textContent = topProfile
+    ? `${topProfile.name} (${topProfile.score}% overall · Role: ${topProfile.breakdown?.roleMatch?.score ?? '?'}%)`
+    : '—';
 
   $('validationQualityBadge').textContent = `Quality: ${val.checks?.qualityScore || 50}%`;
 
@@ -1037,6 +1097,34 @@ window.deleteJob = async id => {
     } else {
       showToast(`Failed to delete: ${err.message}`, 'error');
     }
+  }
+};
+
+// RECONCILE AMBIGUOUS JOB (Audit Log Action)
+window.reconcileJob = async (id, action) => {
+  try {
+    const res = await api('/api/scheduler/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ jobId: id, action })
+    });
+    showToast(res.message || 'Application reconciled successfully.', 'success');
+    await refresh();
+  } catch (err) {
+    showToast(`Reconciliation error: ${err.message}`, 'error');
+  }
+};
+
+// COPY JOB LINK
+window.copyJobLink = async (url) => {
+  if (!url) {
+    showToast('No job link available to copy.', 'warning');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Job link copied to clipboard.', 'success');
+  } catch {
+    showToast('Could not copy to clipboard automatically. Please copy manually: ' + url, 'info', 6000);
   }
 };
 

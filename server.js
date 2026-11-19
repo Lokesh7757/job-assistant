@@ -1,6 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const nodemailer = require('nodemailer');
 const { initDatabase, db } = require('./db');
@@ -62,13 +63,33 @@ app.use((req, res, next) => {
   next();
 });
 
-// Security: Optional API Key Protection
+// Security: Production-Hardened API Key & Bearer Token Authentication
 function requireAuth(req, res, next) {
+  const isProd = process.env.NODE_ENV === 'production';
   const apiKey = (process.env.APP_API_KEY || '').trim();
-  if (!apiKey) return next();
-  const providedKey = req.headers['x-api-key'] || req.query.api_key;
+
+  // In production, an API key is mandatory to protect mutating operations
+  if (!apiKey) {
+    if (isProd) {
+      return res.status(500).json({ error: 'Server misconfiguration: APP_API_KEY must be set in production.' });
+    }
+    return next();
+  }
+
+  // Extract from Authorization header (Bearer token) or X-API-Key header
+  let providedKey = req.headers['x-api-key'];
+  const authHeader = req.headers['authorization'] || '';
+  if (!providedKey && authHeader.startsWith('Bearer ')) {
+    providedKey = authHeader.slice(7).trim();
+  }
+
+  // Allow query parameter only in non-production environments
+  if (!providedKey && !isProd && req.query.api_key) {
+    providedKey = req.query.api_key;
+  }
+
   if (!providedKey || providedKey !== apiKey) {
-    return res.status(401).json({ error: 'Unauthorized: Valid API key required in X-API-Key header.' });
+    return res.status(401).json({ error: 'Unauthorized: Valid API key required in Authorization or X-API-Key header.' });
   }
   next();
 }
@@ -191,7 +212,14 @@ function parseJob(raw) {
   const salary = firstMatch(text, /(?:💰|salary|ctc|budget|pay)\s*[:\-–]?\s*([^\n|•]+)/i).replace(/^[^\w\s]+/u, '').trim();
 
   const email = firstMatch(text, /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
-  const url = (text.match(/https?:\/\/[^\s)\]>]+/i) || [''])[0].replace(/[.,]+$/, '');
+
+  // Extract LinkedIn job URL with priority, then fall back to any HTTPS URL
+  const linkedinMatch = text.match(/https?:\/\/(?:www\.)?linkedin\.com\/jobs\/[^\s)\]>]+/i);
+  const linkedinUrl = linkedinMatch ? linkedinMatch[0].replace(/[.,]+$/, '') : '';
+  const anyUrlMatch = text.match(/https?:\/\/[^\s)\]>]+/i);
+  const anyUrl = anyUrlMatch ? anyUrlMatch[0].replace(/[.,]+$/, '') : '';
+  // Use LinkedIn URL first; otherwise use any URL found in the text
+  const url = linkedinUrl || anyUrl;
 
   const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(text, title);
   const roleClassification = classifyRole(title, text);
@@ -205,6 +233,7 @@ function parseJob(raw) {
     salary,
     email,
     url,
+    linkedinUrl,
     skills: allSkills,
     requiredSkills,
     preferredSkills,
@@ -250,7 +279,12 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
   const profile = PROFILES.find(p => p.id === chosen.id) || PROFILES[0];
   const email = buildEmail(parsed, chosen);
 
-  const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${(parsed.url || sourceUrl).toLowerCase()}`;
+  // Determine the best LinkedIn URL: sourceUrl passed by caller takes priority
+  const isLinkedIn = u => /linkedin\.com/i.test(u);
+  const canonicalUrl = isLinkedIn(sourceUrl) ? sourceUrl
+    : (parsed.linkedinUrl || sourceUrl || parsed.url || '');
+
+  const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${canonicalUrl.toLowerCase()}`;
 
   const existing = await db.findExistingJob(fingerprint);
   if (existing) {
@@ -266,7 +300,8 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
     jobId: makeId(),
     createdAt: new Date().toISOString(),
     source,
-    sourceUrl: sourceUrl || parsed.url || '',
+    sourceUrl: canonicalUrl,
+    linkedinUrl: parsed.linkedinUrl || (isLinkedIn(sourceUrl) ? sourceUrl : ''),
     parsed,
     ranking,
     selectedProfileId: profile.id,
@@ -275,6 +310,7 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
     recipient: parsed.email || '',
     status: 'Needs review',
     fingerprint,
+    failureReason: '',
     validationWarnings: validation.warnings || [],
     qualityScore: validation.checks?.qualityScore || 50
   };
@@ -282,7 +318,23 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
   return await db.saveJob(job);
 }
 
-// Core Email Sender Function (used by both instant send and scheduled queue)
+// IST display helper (Asia/Kolkata = UTC+5:30)
+function toISTString(date) {
+  if (!date) return '';
+  return new Date(date).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  });
+}
+
+// Idempotency key generator for email attempts
+function generateIdempotencyKey(jobId, recipient, scheduleOrContext) {
+  const raw = `${jobId}|${String(recipient || '').toLowerCase().trim()}|${scheduleOrContext || 'direct'}`;
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+// Core Email Sender Function with Durable Attempt Tracking (Outbox / Idempotency Pattern)
 async function sendEmailForJob(job, customData = {}) {
   loadEnvironment();
   const applicantName = cleanText(process.env.USER_FULL_NAME) || 'Applicant';
@@ -313,27 +365,79 @@ async function sendEmailForJob(job, customData = {}) {
     throw new Error('Selected CV PDF was not found in resumes folder.');
   }
 
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-      user: gmailUser,
-      pass: gmailPass.replace(/\s/g, '')
-    }
-  });
+  // Idempotency Check: Prevent duplicate email transmission
+  const scheduleContext = job.scheduledAt ? new Date(job.scheduledAt).toISOString() : `instant-${customData.clientNonce || job.id}`;
+  const idempotencyKey = generateIdempotencyKey(job.id, rawTo, scheduleContext);
 
-  const info = await transporter.sendMail({
-    from: `"${applicantName}" <${gmailUser}>`,
-    to: rawTo,
-    subject: rawSubject,
-    text: rawBody,
-    attachments: [
-      {
-        filename: profile.displayName || path.basename(safeResumePath),
-        path: safeResumePath,
-        contentType: 'application/pdf'
+  const priorAttempt = await db.findEmailAttempt(idempotencyKey);
+  if (priorAttempt && priorAttempt.status === 'delivered') {
+    console.log(`ℹ️ Email for job ${job.id} was already delivered under attempt ${priorAttempt.attemptId}. Skipping send.`);
+    return {
+      alreadyDelivered: true,
+      info: { messageId: priorAttempt.providerMessageId },
+      job,
+      attempt: priorAttempt
+    };
+  }
+
+  if (priorAttempt && priorAttempt.status === 'in_flight') {
+    const isRecent = (Date.now() - new Date(priorAttempt.startedAt).getTime()) < 3 * 60 * 1000;
+    if (isRecent) {
+      throw new Error('A delivery attempt for this application is currently in-flight. Please wait for completion.');
+    }
+  }
+
+  // Record In-Flight Attempt in Outbox Collection
+  const attemptId = makeId();
+  if (!priorAttempt) {
+    await db.createEmailAttempt({
+      attemptId,
+      jobId: job.id,
+      idempotencyKey,
+      recipient: rawTo,
+      subject: rawSubject,
+      status: 'in_flight',
+      startedAt: new Date()
+    });
+  }
+
+  let info;
+  try {
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: gmailUser,
+        pass: gmailPass.replace(/\s/g, '')
       }
-    ]
-  });
+    });
+
+    info = await transporter.sendMail({
+      from: `"${applicantName}" <${gmailUser}>`,
+      to: rawTo,
+      subject: rawSubject,
+      text: rawBody,
+      attachments: [
+        {
+          filename: profile.displayName || path.basename(safeResumePath),
+          path: safeResumePath,
+          contentType: 'application/pdf'
+        }
+      ]
+    });
+
+    // Mark Attempt as Delivered
+    await db.completeEmailAttempt(idempotencyKey, {
+      status: 'delivered',
+      providerMessageId: info.messageId || ''
+    });
+  } catch (smtpErr) {
+    // Record Failure in Attempt Trail
+    await db.completeEmailAttempt(idempotencyKey, {
+      status: 'failed',
+      error: smtpErr.message
+    });
+    throw smtpErr;
+  }
 
   job.status = 'Email sent';
   job.sentAt = new Date().toISOString();
@@ -341,6 +445,7 @@ async function sendEmailForJob(job, customData = {}) {
   job.emailDraft = { subject: rawSubject, body: rawBody };
   job.messageId = info.messageId;
   job.scheduledAt = null;
+  job.failureReason = '';
 
   await db.saveJob(job);
 
@@ -360,11 +465,23 @@ async function sendEmailForJob(job, customData = {}) {
   return { info, job, applicationRecord };
 }
 
-// Core Scheduled Dispatcher (invoked by both local worker and external triggers)
+// Core Scheduled Dispatcher with Crash Recovery & Heartbeat Logging
 async function dispatchDueScheduledJobs() {
-  const results = { dispatched: 0, failed: 0, errors: [] };
+  const results = { dispatched: 0, failed: 0, errors: [], recovered: 0 };
   try {
+    // 1. Crash / Timeout Recovery: Check for any jobs or attempts stranded in 'Sending'/'in_flight'
+    const recovery = await db.reconcileStuckJobs(5 * 60 * 1000);
+    results.recovered = recovery.reconciledJobs;
+
+    // 2. Fetch Due Jobs
     const dueJobs = await db.getDueScheduledJobs();
+
+    // Record scheduler heartbeat
+    await db.recordHeartbeat('scheduler', {
+      dueCount: dueJobs ? dueJobs.length : 0,
+      timestamp: new Date().toISOString()
+    }, 'Vercel / Scheduled dispatch tick');
+
     if (!dueJobs || dueJobs.length === 0) return results;
 
     console.log(`⏰ Found ${dueJobs.length} scheduled email(s) ready for dispatch...`);
@@ -381,6 +498,16 @@ async function dispatchDueScheduledJobs() {
         await sendEmailForJob(claimedJob);
         results.dispatched++;
         console.log(`✅ Successfully sent scheduled email to ${claimedJob.recipient}`);
+
+        // Update outbox event and write audit log
+        await db.completeScheduledEvent(claimedJob.id, 'processed');
+        await db.logActivity({
+          entityType: 'job',
+          entityId: claimedJob.id,
+          action: 'dispatched',
+          details: { recipient: claimedJob.recipient, title: claimedJob.parsed?.title },
+          performedBy: 'scheduler'
+        });
       } catch (sendErr) {
         console.error(`❌ Failed to send scheduled email for job ${claimedJob.id}:`, sendErr.message);
         results.failed++;
@@ -388,6 +515,15 @@ async function dispatchDueScheduledJobs() {
         claimedJob.status = 'Schedule failed';
         claimedJob.failureReason = sendErr.message;
         await db.saveJob(claimedJob);
+
+        await db.completeScheduledEvent(claimedJob.id, 'pending', sendErr.message);
+        await db.logActivity({
+          entityType: 'job',
+          entityId: claimedJob.id,
+          action: 'dispatch_failed',
+          details: { error: sendErr.message },
+          performedBy: 'scheduler'
+        });
       }
     }
   } catch (err) {
@@ -467,7 +603,10 @@ app.post('/api/validate', requireAuth, async (req, res) => {
   }
 
   const ranking = scoreProfiles(parsed);
-  const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${(parsed.url || sourceUrl).toLowerCase()}`;
+  // Use LinkedIn URL preferentially for fingerprint
+  const isLinkedIn = u => /linkedin\.com/i.test(u);
+  const canonicalForFp = isLinkedIn(sourceUrl) ? sourceUrl : (parsed.linkedinUrl || parsed.url || sourceUrl);
+  const fingerprint = `${(parsed.title || '').toLowerCase()}|${(parsed.company || '').toLowerCase()}|${canonicalForFp.toLowerCase()}`;
   const existing = await db.findExistingJob(fingerprint);
 
   if (existing) {
@@ -573,6 +712,8 @@ app.post('/api/jobs/:id/schedule', requireAuth, async (req, res) => {
 
     job.status = 'Scheduled';
     job.scheduledAt = scheduledDate.toISOString();
+    job.scheduledAtIST = toISTString(scheduledDate);
+    job.failureReason = '';
     job.recipient = rawTo;
     job.selectedProfileId = profile.id;
     job.selectedResumeFile = profile.resumeFile;
@@ -582,9 +723,36 @@ app.post('/api/jobs/:id/schedule', requireAuth, async (req, res) => {
     };
 
     const updated = await db.saveJob(job);
+
+    // Create durable ScheduledEvent in Outbox
+    const eventId = makeId();
+    await db.createScheduledEvent({
+      eventId,
+      jobId: job.id,
+      scheduledAt: scheduledDate,
+      status: 'pending',
+      payload: {
+        recipient: rawTo,
+        profileId: profile.id,
+        subject: job.emailDraft.subject,
+        body: job.emailDraft.body
+      }
+    });
+
+    // Log Activity for Audit Trail
+    await db.logActivity({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'scheduled',
+      details: { eventId, scheduledAtIST: toISTString(scheduledDate), recipient: rawTo },
+      performedBy: 'user'
+    });
+
     res.json({
       ok: true,
-      message: `Email scheduled for ${scheduledDate.toLocaleString()}`,
+      message: `Email scheduled for ${toISTString(scheduledDate)} IST`,
+      scheduledAtIST: toISTString(scheduledDate),
+      eventId,
       job: updated
     });
   } catch (e) {
@@ -602,6 +770,16 @@ app.post('/api/jobs/:id/cancel-schedule', requireAuth, async (req, res) => {
     job.scheduledAt = null;
 
     const updated = await db.saveJob(job);
+    await db.cancelScheduledEventsForJob(job.id);
+
+    await db.logActivity({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'cancelled',
+      details: { previousSchedule: job.scheduledAt },
+      performedBy: 'user'
+    });
+
     res.json({ ok: true, message: 'Scheduled email cancelled.', job: updated });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -656,7 +834,18 @@ app.put('/api/jobs/:id', requireAuth, async (req, res) => {
       job.recipient = cleanText(b.email) || job.recipient;
     }
     if (b.recipient !== undefined) job.recipient = cleanText(b.recipient);
-    if (b.url !== undefined) job.parsed.url = cleanText(b.url);
+    if (b.url !== undefined) {
+      const newUrl = cleanText(b.url);
+      job.parsed.url = newUrl;
+      // If this looks like a LinkedIn URL, also store it as the canonical LinkedIn URL
+      if (/linkedin\.com/i.test(newUrl)) {
+        job.linkedinUrl = newUrl;
+        job.sourceUrl = newUrl;
+      } else if (!job.linkedinUrl) {
+        // Only update sourceUrl if no LinkedIn URL was stored
+        job.sourceUrl = newUrl || job.sourceUrl;
+      }
+    }
     if (Array.isArray(b.skills)) job.parsed.skills = b.skills;
     if (b.status !== undefined) job.status = b.status;
 
@@ -670,8 +859,9 @@ app.put('/api/jobs/:id', requireAuth, async (req, res) => {
     job.selectedResumeFile = chosenProfile.resumeFile;
     job.emailDraft = buildEmail(job.parsed, chosenProfile);
 
-    // Update fingerprint
-    job.fingerprint = `${(job.parsed.title || '').toLowerCase()}|${(job.parsed.company || '').toLowerCase()}|${(job.parsed.url || job.sourceUrl || '').toLowerCase()}`;
+    // Update fingerprint — use LinkedIn URL as canonical when available
+    const canonicalUrl = job.linkedinUrl || job.parsed.url || job.sourceUrl || '';
+    job.fingerprint = `${(job.parsed.title || '').toLowerCase()}|${(job.parsed.company || '').toLowerCase()}|${canonicalUrl.toLowerCase()}`;
 
     const saved = await db.saveJob(job);
     res.json(saved);
@@ -701,18 +891,191 @@ app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
 // External Cron Dispatch Trigger (For Vercel Cron or external pingers to reliably dispatch scheduled emails)
 app.all(['/api/scheduler/dispatch-due', '/api/cron/dispatch-due'], async (req, res) => {
   try {
-    if (process.env.CRON_SECRET || process.env.APP_API_KEY) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const cronSecret = process.env.CRON_SECRET || process.env.APP_API_KEY;
+
+    if (isProd && !cronSecret) {
+      return res.status(500).json({ error: 'Server misconfiguration: CRON_SECRET or APP_API_KEY required in production.' });
+    }
+
+    if (cronSecret) {
       const authHeader = req.headers['authorization'] || '';
-      const queryKey = req.query.key || req.query.cronKey || '';
-      const expectedKey = process.env.CRON_SECRET || process.env.APP_API_KEY;
-      const isAuthorized = authHeader.includes(expectedKey) || queryKey === expectedKey;
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const queryKey = !isProd ? (req.query.key || req.query.cronKey || '') : '';
+      const isAuthorized = bearerToken === cronSecret || authHeader === cronSecret || queryKey === cronSecret;
       if (!isAuthorized) {
-        return res.status(401).json({ error: 'Unauthorized cron dispatch request.' });
+        return res.status(401).json({ error: 'Unauthorized cron dispatch request. Valid Bearer token required.' });
       }
     }
 
     const summary = await dispatchDueScheduledJobs();
     res.json({ ok: true, timestamp: new Date().toISOString(), ...summary });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Read-Only Scheduler Watchdog & Operational Metrics Endpoint (Protected)
+app.get('/api/scheduler/watchdog', requireAuth, async (req, res) => {
+  try {
+    const now = new Date();
+    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+
+    // 1. Gather pipeline job metrics without mutating state
+    const allJobs = await db.getAllJobs();
+    const scheduled = allJobs.filter(j => j.status === 'Scheduled');
+    const overdue = scheduled.filter(j => j.scheduledAt && new Date(j.scheduledAt) <= fiveMinutesAgo);
+    const stuckSending = allJobs.filter(j => j.status === 'Sending');
+    const ambiguous = allJobs.filter(j => j.status === 'Ambiguous');
+    const failed = allJobs.filter(j => j.status === 'Schedule failed');
+
+    // 2. Fetch pending scheduled events to identify oldest unprocessed event
+    const dueEvents = await db.getDueScheduledEvents();
+    const oldestUnprocessedEvent = dueEvents && dueEvents.length > 0 ? dueEvents[0] : null;
+
+    // 3. System health records
+    const healthRecords = await db.getSystemHealth();
+    const schedulerRecord = healthRecords.find(h => h.component === 'scheduler');
+
+    const status = (overdue.length === 0 && ambiguous.length === 0 && stuckSending.length === 0)
+      ? 'healthy'
+      : 'attention_required';
+
+    res.json({
+      ok: true,
+      status,
+      timestamp: now.toISOString(),
+      timestampIST: toISTString(now),
+      metrics: {
+        scheduledCount: scheduled.length,
+        overdueCount: overdue.length,
+        stuckSendingCount: stuckSending.length,
+        ambiguousCount: ambiguous.length,
+        failedCount: failed.length,
+        oldestUnprocessedEvent: oldestUnprocessedEvent ? {
+          eventId: oldestUnprocessedEvent.eventId,
+          jobId: oldestUnprocessedEvent.jobId,
+          scheduledAt: oldestUnprocessedEvent.scheduledAt
+        } : null
+      },
+      lastHeartbeat: schedulerRecord ? schedulerRecord.lastHeartbeat : null,
+      overdueJobs: overdue.map(j => ({ id: j.id, title: j.parsed?.title, scheduledAt: j.scheduledAt })),
+      ambiguousJobs: ambiguous.map(j => ({ id: j.id, title: j.parsed?.title, failureReason: j.failureReason })),
+      stuckSendingJobs: stuckSending.map(j => ({ id: j.id, title: j.parsed?.title, updatedAt: j.updatedAt }))
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Dedicated Reconcile Endpoint (Protected Mutation with Audit Trail)
+app.post('/api/scheduler/reconcile', requireAuth, async (req, res) => {
+  try {
+    const { jobId, action, notes, messageId } = req.body || {};
+    if (!jobId || !action) {
+      return res.status(400).json({ error: 'Missing required parameters: jobId and action are required.' });
+    }
+
+    const job = await db.getJobById(jobId);
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+
+    const allowedActions = ['confirm_delivered', 'retry_schedule', 'mark_cancelled'];
+    if (!allowedActions.includes(action)) {
+      return res.status(400).json({ error: `Invalid action. Must be one of: ${allowedActions.join(', ')}` });
+    }
+
+    let previousStatus = job.status;
+
+    if (action === 'confirm_delivered') {
+      job.status = 'Email sent';
+      job.sentAt = new Date().toISOString();
+      job.messageId = cleanText(messageId) || job.messageId || 'manually-verified';
+      job.failureReason = '';
+      job.scheduledAt = null;
+
+      await db.saveJob(job);
+      await db.completeScheduledEvent(job.id, 'processed');
+
+      const appRecord = {
+        appId: makeId(),
+        jobId: job.id,
+        company: job.parsed?.company || 'Not specified',
+        title: job.parsed?.title || 'Not specified',
+        recipient: job.recipient,
+        profileId: job.selectedProfileId,
+        status: 'Email sent',
+        sentAt: job.sentAt,
+        messageId: job.messageId
+      };
+      await db.addApplication(appRecord);
+
+      await db.logActivity({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'reconciled_confirmed_delivered',
+        details: { previousStatus, notes, messageId: job.messageId },
+        performedBy: 'user'
+      });
+
+      return res.json({ ok: true, message: 'Application confirmed as delivered.', job });
+    }
+
+    if (action === 'retry_schedule') {
+      const newScheduledDate = new Date(Date.now() + 60 * 1000); // 1 minute from now
+      job.status = 'Scheduled';
+      job.scheduledAt = newScheduledDate.toISOString();
+      job.failureReason = '';
+
+      await db.saveJob(job);
+      await db.createScheduledEvent({
+        eventId: makeId(),
+        jobId: job.id,
+        scheduledAt: newScheduledDate,
+        status: 'pending',
+        payload: { recipient: job.recipient, retryAfterReconciliation: true }
+      });
+
+      await db.logActivity({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'reconciled_retry_scheduled',
+        details: { previousStatus, notes, scheduledAt: newScheduledDate },
+        performedBy: 'user'
+      });
+
+      return res.json({ ok: true, message: 'Application scheduled for re-dispatch.', job });
+    }
+
+    if (action === 'mark_cancelled') {
+      job.status = 'Saved';
+      job.scheduledAt = null;
+      job.failureReason = '';
+
+      await db.saveJob(job);
+      await db.cancelScheduledEventsForJob(job.id);
+
+      await db.logActivity({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'reconciled_cancelled',
+        details: { previousStatus, notes },
+        performedBy: 'user'
+      });
+
+      return res.json({ ok: true, message: 'Application cancelled and reverted to Saved.', job });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Activity Logs Endpoint (Audit Trail)
+app.get('/api/activity-logs', requireAuth, async (req, res) => {
+  try {
+    const entityId = req.query.entityId || null;
+    const limit = parseInt(req.query.limit, 10) || 50;
+    const logs = await db.getActivityLogs(entityId, limit);
+    res.json(logs);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

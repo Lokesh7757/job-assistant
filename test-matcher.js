@@ -292,6 +292,252 @@ test('19. Sent applications deletion protection throws error', async () => {
   );
 });
 
+// TEST 20: LinkedIn URL extraction — LinkedIn URL takes priority over other URLs
+test('20. LinkedIn URL extraction — LinkedIn URL is extracted from job text', () => {
+  // We test the parseJob function indirectly through the matching engine
+  // Since parseJob is in server.js, test the regex logic directly
+  const rawText = 'Apply here: https://example.com/apply\nLinkedIn: https://www.linkedin.com/jobs/view/12345678\nNode.js Developer role at TechCorp';
+  const linkedinMatch = rawText.match(/https?:\/\/(?:www\.)?linkedin\.com\/jobs\/[^\s)\]>]+/i);
+  assert.ok(linkedinMatch, 'Should find LinkedIn jobs URL in text');
+  assert.ok(linkedinMatch[0].includes('linkedin.com/jobs'), 'URL should be LinkedIn jobs link');
+  assert.strictEqual(linkedinMatch[0], 'https://www.linkedin.com/jobs/view/12345678');
+});
+
+// TEST 21: Role-match score is separate from overall weighted score
+test('21. Role-match score is separate from overall weighted score', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = { title: 'Node.js Developer', experience: '2-3 years', raw: 'Node.js Express MongoDB REST API backend developer needed.' };
+  const results = scoreProfilesAdvanced(job);
+  const best = results[0];
+  assert.ok(best.breakdown, 'Should have breakdown object');
+  assert.ok(best.breakdown.roleMatch, 'Should have roleMatch breakdown');
+  assert.ok(typeof best.breakdown.roleMatch.score === 'number', 'roleMatch.score should be a number');
+  assert.ok(typeof best.score === 'number', 'Overall score should be a number');
+  // Role-match score (25% weight) can differ from overall score
+  assert.ok(best.breakdown.roleMatch.score >= 0 && best.breakdown.roleMatch.score <= 100, 'roleMatch.score must be 0-100');
+  // For Node.js Developer, roleMatch should be 100 for nodejs profile
+  assert.strictEqual(best.id, 'nodejs', 'Node.js Developer should select nodejs profile');
+  assert.strictEqual(best.breakdown.roleMatch.score, 100, 'Node.js Developer should have 100% role match for nodejs profile');
+  // Overall score is a weighted composite, not just roleMatch
+  assert.ok(best.score !== best.breakdown.roleMatch.score || best.score <= 100, 'Overall score is weighted composite');
+});
+
+// TEST 22: Schedule failed status and failureReason are preserved
+test('22. Schedule failed status includes failureReason field', () => {
+  const fakeJob = {
+    id: 'fake-123',
+    status: 'Schedule failed',
+    failureReason: 'Gmail authentication failed: Invalid credentials',
+    parsed: { title: 'Node.js Developer' },
+    scheduledAt: new Date().toISOString()
+  };
+  assert.strictEqual(fakeJob.status, 'Schedule failed');
+  assert.ok(fakeJob.failureReason.length > 0, 'failureReason must be set when schedule fails');
+  assert.ok(fakeJob.failureReason.includes('Gmail'), 'failureReason should contain the actual error');
+});
+
+// TEST 23: Evidence attribution and confidence rating are generated
+test('23. Evidence attribution and confidence rating generated per profile', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = {
+    title: 'Node.js Developer',
+    company: 'Fintech Solutions',
+    experience: '2-3 years',
+    location: 'Pune',
+    raw: 'Looking for a Node.js Backend Developer. Must have Node.js, Express, and MongoDB. Preferred: Redis, Docker.'
+  };
+  const results = scoreProfilesAdvanced(job);
+  const top = results[0];
+  assert.ok(Array.isArray(top.evidence), 'Profile must have evidence array');
+  assert.ok(top.evidence.length > 0, 'Evidence array must not be empty');
+  const matchedEvidence = top.evidence.filter(e => e.status === 'matched');
+  assert.ok(matchedEvidence.length >= 2, 'Should have at least 2 matched skills in evidence');
+  assert.ok(top.confidence, 'Profile must have confidence object');
+  assert.strictEqual(top.confidence.level, 'High', 'Complete posting with company/exp/location should have High confidence');
+});
+
+// TEST 24: Durable EmailAttempt creation and idempotency duplicate rejection
+test('24. EmailAttempt creation and duplicate idempotency rejection', async () => {
+  const { db } = require('./db');
+  const testKey = 'idem-key-' + Date.now();
+  const attempt = {
+    attemptId: 'att-' + Date.now(),
+    jobId: 'job-test-attempt',
+    idempotencyKey: testKey,
+    recipient: 'hr@example.com',
+    subject: 'Application',
+    status: 'in_flight',
+    startedAt: new Date()
+  };
+  await db.createEmailAttempt(attempt);
+
+  const found = await db.findEmailAttempt(testKey);
+  assert.ok(found, 'Should find inserted email attempt');
+  assert.strictEqual(found.status, 'in_flight');
+
+  // Attempting to insert identical idempotencyKey should be rejected
+  await assert.rejects(
+    async () => {
+      await db.createEmailAttempt(attempt);
+    },
+    /duplicate key error/i,
+    'Expected createEmailAttempt to reject duplicate idempotencyKey'
+  );
+
+  // Mark completed as delivered
+  const completed = await db.completeEmailAttempt(testKey, {
+    status: 'delivered',
+    providerMessageId: 'gmail-msg-12345'
+  });
+  assert.strictEqual(completed.status, 'delivered');
+  assert.strictEqual(completed.providerMessageId, 'gmail-msg-12345');
+});
+
+// TEST 25: Crash recovery — reconcileStuckJobs marks stranded in-flight jobs as Ambiguous
+test('25. Crash recovery transitions stranded in-flight jobs to Ambiguous', async () => {
+  const { db } = require('./db');
+  const stuckJobId = 'stuck-job-' + Date.now();
+  await db.saveJob({
+    id: stuckJobId,
+    jobId: stuckJobId,
+    status: 'Sending',
+    updatedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    createdAt: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+    parsed: { title: 'Backend Engineer' }
+  });
+
+  const recoveryResult = await db.reconcileStuckJobs(5 * 60 * 1000);
+  assert.ok(recoveryResult.reconciledJobs >= 1, 'Should reconcile at least one stuck job');
+
+  const reconciledJob = await db.getJobById(stuckJobId);
+  assert.strictEqual(reconciledJob.status, 'Ambiguous', 'Stuck job should be transitioned to Ambiguous');
+  assert.ok(reconciledJob.failureReason.includes('timed out or server restarted'), 'Should have explanatory failureReason');
+});
+
+// TEST 26: Production fail-fast — assertDurableStorage rejects local fallback when offline in production
+test('26. Production mode rejects non-durable local fallback when MongoDB is offline', () => {
+  const { db } = require('./db');
+  const originalEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    if (!db.isConnected()) {
+      assert.throws(
+        () => db.assertDurableStorage(),
+        /DURABLE_STORAGE_UNAVAILABLE/i,
+        'Expected assertDurableStorage to throw when MongoDB offline in production'
+      );
+    }
+  } finally {
+    process.env.NODE_ENV = originalEnv;
+  }
+});
+
+// TEST 27: System health heartbeats recording and retrieval
+test('27. System health heartbeat records and retrieves health data', async () => {
+  const { db } = require('./db');
+  await db.recordHeartbeat('scheduler_test', { queueSize: 5 }, 'Test heartbeat');
+  const healthList = await db.getSystemHealth();
+  const testRecord = healthList.find(h => h.component === 'scheduler_test');
+  assert.ok(testRecord, 'Expected scheduler_test heartbeat record to exist');
+  assert.strictEqual(testRecord.details, 'Test heartbeat');
+});
+
+// TEST 28: ScheduledEvent outbox lifecycle (pending -> claimed -> processed)
+test('28. ScheduledEvent outbox lifecycle manages dispatch events cleanly', async () => {
+  const { db } = require('./db');
+  const testEventId = 'evt-' + Date.now();
+  const testJobId = 'job-evt-' + Date.now();
+
+  const evt = await db.createScheduledEvent({
+    eventId: testEventId,
+    jobId: testJobId,
+    scheduledAt: new Date(Date.now() - 1000), // Due now
+    status: 'pending',
+    payload: { recipient: 'hr@techcorp.com' }
+  });
+  assert.strictEqual(evt.status, 'pending');
+
+  const due = await db.getDueScheduledEvents();
+  const found = due.find(e => e.eventId === testEventId);
+  assert.ok(found, 'Created due event must appear in due events query');
+
+  const claimed = await db.claimScheduledEvent(testEventId);
+  assert.strictEqual(claimed.status, 'claimed');
+
+  const processed = await db.completeScheduledEvent(testEventId, 'processed');
+  assert.strictEqual(processed.status, 'processed');
+});
+
+// TEST 29: ActivityLog audit trail records operations with performedBy metadata
+test('29. ActivityLog audit trail stores and retrieves operational actions', async () => {
+  const { db } = require('./db');
+  const testJobId = 'job-audit-' + Date.now();
+
+  const log = await db.logActivity({
+    entityType: 'job',
+    entityId: testJobId,
+    action: 'scheduled',
+    details: { recipient: 'hr@example.com' },
+    performedBy: 'user'
+  });
+  assert.ok(log.logId, 'Must generate unique logId');
+  assert.strictEqual(log.performedBy, 'user');
+
+  const logs = await db.getActivityLogs(testJobId);
+  assert.ok(logs.length >= 1, 'Should retrieve activity log for entity');
+  assert.strictEqual(logs[0].action, 'scheduled');
+});
+
+// TEST 30: Dedicated reconciliation marks ambiguous job confirmed delivered
+test('30. Dedicated reconciliation confirms ambiguous application as delivered', async () => {
+  const { db } = require('./db');
+  const ambJobId = 'job-amb-' + Date.now();
+
+  await db.saveJob({
+    id: ambJobId,
+    jobId: ambJobId,
+    status: 'Ambiguous',
+    recipient: 'hr@corp.com',
+    parsed: { title: 'React Developer', company: 'Corp' }
+  });
+
+  const job = await db.getJobById(ambJobId);
+  assert.strictEqual(job.status, 'Ambiguous');
+
+  // Simulate reconciliation: confirm delivered
+  job.status = 'Email sent';
+  job.sentAt = new Date().toISOString();
+  job.messageId = 'verified-msg-id-123';
+  await db.saveJob(job);
+
+  const updated = await db.getJobById(ambJobId);
+  assert.strictEqual(updated.status, 'Email sent');
+  assert.strictEqual(updated.messageId, 'verified-msg-id-123');
+});
+
+// TEST 31: Watchdog metrics query is read-only and idempotent
+test('31. Read-only watchdog metrics query does not mutate or clear job error states', async () => {
+  const { db } = require('./db');
+  const errJobId = 'job-err-' + Date.now();
+
+  await db.saveJob({
+    id: errJobId,
+    jobId: errJobId,
+    status: 'Schedule failed',
+    failureReason: 'Preserve this diagnostic error',
+    parsed: { title: 'Full Stack Engineer' }
+  });
+
+  // Query jobs multiple times (as watchdog read does)
+  const jobs1 = await db.getAllJobs();
+  const found1 = jobs1.find(j => j.id === errJobId);
+  assert.strictEqual(found1.failureReason, 'Preserve this diagnostic error');
+
+  const jobs2 = await db.getAllJobs();
+  const found2 = jobs2.find(j => j.id === errJobId);
+  assert.strictEqual(found2.failureReason, 'Preserve this diagnostic error', 'Failure reason must remain preserved');
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');

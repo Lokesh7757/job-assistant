@@ -652,6 +652,38 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
 
     const explanation = expParts.join(' · ');
 
+    // Build Structured Evidence Attribution
+    const evidence = [];
+    matchedRequired.forEach(skill => {
+      evidence.push({ skill, status: 'matched', importance: 'required' });
+    });
+    matchedPreferred.forEach(skill => {
+      evidence.push({ skill, status: 'matched', importance: 'preferred' });
+    });
+    missingRequired.forEach(skill => {
+      evidence.push({ skill, status: 'missing', importance: 'required' });
+    });
+    missingPreferred.forEach(skill => {
+      evidence.push({ skill, status: 'missing', importance: 'preferred' });
+    });
+
+    // Data Confidence Indicator (Separates completeness from match score)
+    let confidenceScore = 100;
+    const confidenceWarnings = [];
+    if (!job.experience || expFit.status.includes('Unknown')) {
+      confidenceScore -= 20;
+      confidenceWarnings.push('Experience not specified');
+    }
+    if (!job.company) {
+      confidenceScore -= 15;
+      confidenceWarnings.push('Company not detected');
+    }
+    if (requiredSkills.length === 0 && allSkills.length < 3) {
+      confidenceScore -= 25;
+      confidenceWarnings.push('Sparse skills in posting');
+    }
+    const confidenceLevel = confidenceScore >= 80 ? 'High' : confidenceScore >= 55 ? 'Medium' : 'Low';
+
     return {
       id: profile.id,
       name: profile.name,
@@ -661,6 +693,12 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       recommendation,
       why,
       gaps,
+      confidence: {
+        level: confidenceLevel,
+        score: Math.max(confidenceScore, 20),
+        warnings: confidenceWarnings
+      },
+      evidence,
       matchedSkills: [...new Set([...matchedRequired, ...matchedPreferred])],
       missingSkills: missingRequired,
       legacyScore,
