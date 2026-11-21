@@ -98,12 +98,37 @@ function showConfirmDialog({
   });
 }
 
+// Extract and persist API Key from URL if provided (e.g. ?api_key=secret)
+try {
+  const urlParams = new URLSearchParams(window.location.search);
+  const keyParam = urlParams.get('api_key') || urlParams.get('key');
+  if (keyParam) {
+    localStorage.setItem('jobflow_api_key', keyParam.trim());
+  }
+} catch {}
+
 // API Client
 async function api(url, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...options.headers };
+  const storedKey = localStorage.getItem('jobflow_api_key');
+  if (storedKey && !headers['X-API-Key'] && !headers['Authorization']) {
+    headers['X-API-Key'] = storedKey;
+  }
+
   const r = await fetch(url, { ...options, headers });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
+    if (r.status === 401 && !storedKey) {
+      const entered = window.prompt('API Key required for access. Please enter your APP_API_KEY:');
+      if (entered) {
+        localStorage.setItem('jobflow_api_key', entered.trim());
+        headers['X-API-Key'] = entered.trim();
+        const retryR = await fetch(url, { ...options, headers });
+        const retryData = await retryR.json().catch(() => ({}));
+        if (!retryR.ok) throw new Error(retryData.error || 'Request failed');
+        return retryData;
+      }
+    }
     throw new Error(data.error || 'Request failed');
   }
   return data;

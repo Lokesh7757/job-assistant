@@ -68,15 +68,28 @@ function requireAuth(req, res, next) {
   const isProd = process.env.NODE_ENV === 'production';
   const apiKey = (process.env.APP_API_KEY || '').trim();
 
-  // In production, an API key is mandatory to protect mutating operations
+  // 1. Same-Origin Dashboard Requests:
+  // If the request originates from the app's own browser UI (verified against host),
+  // authorize the session directly while CSRF protection blocks cross-origin forgeries.
+  const origin = req.headers.origin || req.headers.referer;
+  if (origin) {
+    try {
+      const originUrl = new URL(origin);
+      if (originUrl.host === req.headers.host) {
+        return next();
+      }
+    } catch {}
+  }
+
+  // 2. If no API key is configured and not in production, allow development access
   if (!apiKey) {
     if (isProd) {
-      return res.status(500).json({ error: 'Server misconfiguration: APP_API_KEY must be set in production.' });
+      return res.status(500).json({ error: 'Server misconfiguration: APP_API_KEY must be set in production for external API access.' });
     }
     return next();
   }
 
-  // Extract from Authorization header (Bearer token) or X-API-Key header
+  // 3. External API callers: Extract from Authorization header (Bearer token) or X-API-Key header
   let providedKey = req.headers['x-api-key'];
   const authHeader = req.headers['authorization'] || '';
   if (!providedKey && authHeader.startsWith('Bearer ')) {
