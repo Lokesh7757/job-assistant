@@ -487,6 +487,8 @@ function renderJobFeed() {
           <div class="rec-card-title">
             <strong class="rec-decision ${recommendation === 'Apply' ? 'text-apply' : 'text-reject'}">${recommendation}</strong>
             <span class="rec-score-pill">${score}% Match</span>
+            ${selected.seniorityLevel ? `<span class="rec-score-pill" style="background:var(--bg-secondary); border:1px solid var(--border-color);">Level: ${escapeHtml(selected.seniorityLevel)}</span>` : ''}
+            ${selected.isEligible === false ? `<span class="rec-score-pill" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; font-weight:600;">⚠️ Ineligible Level</span>` : ''}
             ${selected.breakdown?.roleMatch?.score !== undefined ? `<span class="rec-score-pill" style="background:var(--bg-secondary);">Role: ${selected.breakdown.roleMatch.score}% · Overall: ${score}%</span>` : ''}
             ${selected.confidence ? `<span class="rec-score-pill confidence-pill confidence-${escapeHtml(selected.confidence.level.toLowerCase())}">🎯 ${escapeHtml(selected.confidence.level)} Confidence</span>` : ''}
           </div>
@@ -703,8 +705,22 @@ function renderValidationPreview(val) {
   $('valParamLoc').textContent = p.location || '(Location not stated)';
   
   const topProfile = val.ranking?.[0];
+  const seniority = topProfile?.seniorityLevel || 'Mid-level';
+  const isEligible = topProfile ? topProfile.isEligible : true;
+
+  if ($('valParamLevel')) {
+    $('valParamLevel').textContent = seniority;
+    $('valParamLevel').style.color = (seniority === 'Intern' || seniority === 'Fresher' || seniority === 'Senior')
+      ? '#ef4444' : '#10b981';
+  }
+
+  if ($('valParamEligibility')) {
+    $('valParamEligibility').textContent = isEligible ? '✅ Eligible' : '❌ Not Eligible (Do Not Apply)';
+    $('valParamEligibility').style.color = isEligible ? '#10b981' : '#ef4444';
+  }
+
   $('valParamMatch').textContent = topProfile
-    ? `${topProfile.name} (${topProfile.score}% overall · Role: ${topProfile.breakdown?.roleMatch?.score ?? '?'}%)`
+    ? `${topProfile.name} (${topProfile.score}% · ${topProfile.recommendation})`
     : '—';
 
   $('validationQualityBadge').textContent = `Quality: ${val.checks?.qualityScore || 50}%`;

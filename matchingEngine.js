@@ -352,28 +352,110 @@ function classifyRole(title = '', rawText = '') {
   };
 }
 
+// 3b. Role Seniority & Career-Level Classifier
+function detectSeniorityLevel(title = '', rawText = '') {
+  const t = String(title || '').toLowerCase();
+  const text = `${t} \n ${String(rawText || '').toLowerCase()}`;
+
+  // 1. Intern / Internship (MUST be rejected for ~2 years professional developer)
+  if (/\b(?:intern|internship|apprentice|apprenticeship)\b/i.test(t) ||
+      (/\b(?:intern|internship)\b/i.test(text) && !/\b(?:former\s*intern|mentored\s*interns?|led\s*interns?)\b/i.test(text))) {
+    return {
+      level: 'Intern',
+      isCompatible: false,
+      reason: 'Role is an Internship. Incompatible with target ~2 years full-time professional experience.'
+    };
+  }
+
+  // 2. Fresher / 0 years / College Graduate / Trainee
+  if (/\b(?:fresher|0\s*years?|trainee|college\s*grad(?:uate)?|campus\s*(?:drive|hiring|recruitment)|entry\s*level\s*trainee)\b/i.test(t) ||
+      (/\b(?:only\s*freshers|freshers\s*only|freshers\s*can\s*apply|0\s*to\s*0\s*years?|batch\s*of\s*202[5-7]|graduate\s*trainee)\b/i.test(text))) {
+    return {
+      level: 'Fresher',
+      isCompatible: false,
+      reason: 'Role is for Freshers / 0 years. Target profile has ~2 years professional experience.'
+    };
+  }
+
+  // 3. Senior / Lead / Principal / Architect / Staff
+  if (/\b(?:senior|sr\.?|lead|principal|architect|staff|director|head\s*of)\b/i.test(t)) {
+    return {
+      level: 'Senior',
+      isCompatible: false,
+      reason: 'Senior/Lead role requiring 5+ years experience or senior technical leadership.'
+    };
+  }
+
+  // 4. Junior
+  if (/\b(?:junior|jr\.?|associate)\b/i.test(t)) {
+    return {
+      level: 'Junior',
+      isCompatible: true,
+      reason: 'Junior/Associate developer level (aligns with 1-2 years experience).'
+    };
+  }
+
+  return {
+    level: 'Mid-level',
+    isCompatible: true,
+    reason: 'Standard developer role (~2 years target fit).'
+  };
+}
+
 // 4. Experience Fit & Calibration (Target ~2 Years)
-function calibrateExperienceFit(jobExpStr = '', rawText = '', prefs = DEFAULT_USER_PREFERENCES) {
-  const text = `${jobExpStr} ${rawText}`;
+function calibrateExperienceFit(jobExpStr = '', rawText = '', titleOrPrefs = '', maybePrefs = null) {
+  const title = typeof titleOrPrefs === 'string' ? titleOrPrefs : '';
+  const prefs = (typeof titleOrPrefs === 'object' && titleOrPrefs !== null)
+    ? { ...DEFAULT_USER_PREFERENCES, ...titleOrPrefs }
+    : (maybePrefs ? { ...DEFAULT_USER_PREFERENCES, ...maybePrefs } : DEFAULT_USER_PREFERENCES);
+
+  const text = `${title} ${jobExpStr} ${rawText}`;
   const target = prefs.targetExperienceYears || 2;
   const warnings = [];
 
-  // Parse years from text (e.g., "2-4 years", "5+ years", "3 to 5 yrs", "8+ yrs")
+  // A. Check Seniority / Career Level first
+  const seniority = detectSeniorityLevel(title, text);
+  if (seniority.level === 'Intern') {
+    warnings.push('Role level mismatch: Internship role is incompatible with ~2 years professional experience.');
+    return {
+      score: 0,
+      status: 'Internship (Ineligible - target ~2 yrs)',
+      level: 'Intern',
+      isEligible: false,
+      warnings
+    };
+  }
+
+  if (seniority.level === 'Fresher') {
+    warnings.push('Experience mismatch: Role is for freshers / 0 years (your target is ~2 years experience).');
+    return {
+      score: 15,
+      status: 'Fresher / 0 years (Ineligible - target ~2 yrs)',
+      level: 'Fresher',
+      isEligible: false,
+      warnings
+    };
+  }
+
+  // B. Parse explicit numerical years from text (e.g., "2-4 years", "5+ years", "3 to 5 yrs", "8+ yrs")
   const expMatch = text.match(/(\d+)(?:\s*(?:-|to)\s*(\d+))?\s*(?:\+)?\s*(?:years?|yrs?)/i);
   
   if (!expMatch) {
-    const isFresher = /\b(?:fresher|intern|entry\s*level|graduate|0\s*years?)\b/i.test(text);
-    if (isFresher) {
+    if (seniority.level === 'Senior') {
+      warnings.push(`Seniority mismatch: Senior/Lead role implies 5+ years experience (your target is ~${target} years).`);
       return {
-        score: 85,
-        status: 'Entry Level / Fresher',
-        isEligible: true,
-        warnings: []
+        score: 15,
+        status: 'Senior / Lead role (Ineligible)',
+        level: 'Senior',
+        isEligible: false,
+        warnings
       };
     }
+
     return {
       score: 70, // Neutral score for unstated experience
       status: 'Unknown (not specified in post)',
+      level: seniority.level,
       isEligible: true,
       warnings: []
     };
@@ -382,22 +464,37 @@ function calibrateExperienceFit(jobExpStr = '', rawText = '', prefs = DEFAULT_US
   const minYears = parseInt(expMatch[1], 10);
   const maxYears = expMatch[2] ? parseInt(expMatch[2], 10) : minYears;
 
+  // Severe mismatch: 5+ or 8+ years (Senior / Lead / Architect)
+  if (minYears >= 5) {
+    warnings.push(`Experience Mismatch: requires ${minYears}+ years (your target is ~${target} years)`);
+    return {
+      score: 15,
+      status: `Senior requirement (${minYears}+ years)`,
+      level: 'Senior',
+      isEligible: false,
+      warnings
+    };
+  }
+
+  // 0 years explicitly (fresher requirement)
+  if (minYears === 0 && maxYears === 0) {
+    warnings.push(`Experience mismatch: requires 0 years / fresher (your target is ~${target} years)`);
+    return {
+      score: 20,
+      status: `Fresher requirement (0 years)`,
+      level: 'Fresher',
+      isEligible: false,
+      warnings
+    };
+  }
+
   // Evaluation against target (~2 years):
   // Perfect fit: jobs asking for 1-3, 2-3, 2-4, 1-4 years
   if (minYears <= 3 && maxYears >= 1) {
     return {
       score: 100,
       status: `Matches target (${minYears}-${maxYears} years, target ~${target} yrs)`,
-      isEligible: true,
-      warnings: []
-    };
-  }
-
-  // Freshers/0-1 years:
-  if (minYears === 0 || maxYears <= 1) {
-    return {
-      score: 85,
-      status: `Entry level (${minYears}-${maxYears} years)`,
+      level: seniority.level,
       isEligible: true,
       warnings: []
     };
@@ -409,18 +506,8 @@ function calibrateExperienceFit(jobExpStr = '', rawText = '', prefs = DEFAULT_US
     return {
       score: 50,
       status: `Experience stretch (${minYears}+ years)`,
+      level: 'Mid-level',
       isEligible: true,
-      warnings
-    };
-  }
-
-  // Severe mismatch: 5+ or 8+ years (Senior / Lead / Architect)
-  if (minYears >= 5) {
-    warnings.push(`Experience Mismatch: requires ${minYears}+ years (your target is ~${target} years)`);
-    return {
-      score: 15,
-      status: `Senior requirement (${minYears}+ years)`,
-      isEligible: false,
       warnings
     };
   }
@@ -428,6 +515,7 @@ function calibrateExperienceFit(jobExpStr = '', rawText = '', prefs = DEFAULT_US
   return {
     score: 80,
     status: `${minYears}-${maxYears} years`,
+    level: seniority.level,
     isEligible: true,
     warnings: []
   };
@@ -484,7 +572,7 @@ function calibrateLocationFit(jobLocation = '', rawText = '', prefs = DEFAULT_US
 
 // Mandatory Requirement Checks (Legacy wrapper for compatibility)
 function checkMandatoryRequirements(job = {}, prefs = DEFAULT_USER_PREFERENCES) {
-  const expCheck = calibrateExperienceFit(job.experience || '', job.raw || '', prefs);
+  const expCheck = calibrateExperienceFit(job.experience || '', job.raw || '', job.title || '', prefs);
   const locCheck = calibrateLocationFit(job.location || '', job.raw || '', prefs);
 
   const unmetRequirements = [...expCheck.warnings, ...locCheck.warnings];
@@ -509,7 +597,7 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
 
   const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(rawText, title);
   const roleClassification = classifyRole(title, rawText);
-  const expFit = calibrateExperienceFit(job.experience || '', rawText, prefs);
+  const expFit = calibrateExperienceFit(job.experience || '', rawText, title, prefs);
   const locFit = calibrateLocationFit(job.location || '', rawText, prefs);
 
   return PROFILES.map(profile => {
@@ -576,18 +664,20 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
     const legacyScore = Math.min(Math.round((legacyMatched.length / Math.max(profile.legacyKeywords.length * 0.4, 4)) * 100), 100);
 
     // Weighted Total Score:
-    let finalScore = Math.round(
+    const rawScore = Math.round(
       (reqScore * 0.45) +
       (roleScore * 0.25) +
       (expScore * 0.15) +
       (locScore * 0.10) +
       (prefScore * 0.05)
     );
+    let finalScore = rawScore;
 
     // Fundamental Mismatch Safeguard:
-    // If the role is fundamentally unrelated or an unsupported technology (Python, React Native Mobile, Java),
-    // a high score must NEVER hide the mismatch!
-    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+    // If the role is fundamentally unrelated, unsupported tech (Python/React Native/Java),
+    // OR if experience/seniority is ineligible (Intern, Fresher, Senior 5+),
+    // a high skills score must NEVER hide the mismatch!
+    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated || !expFit.isEligible) {
       finalScore = Math.min(finalScore, 28);
     }
 
@@ -615,7 +705,7 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       why = roleClassification.reason || `The position requires ${roleClassification.label}, which does not match the available CV profiles.`;
     } else if (!expFit.isEligible) {
       recommendation = 'Do not apply';
-      why = expFit.warnings[0] || `Substantial experience mismatch (${expFit.status}, target is ~${prefs.targetExperienceYears} years).`;
+      why = expFit.warnings[0] || `Role level mismatch (${expFit.status}, target is ~${prefs.targetExperienceYears} years).`;
     } else if (finalScore < 60) {
       recommendation = 'Do not apply';
       why = `Low overall alignment (${finalScore}%): insufficient match with ${profile.name} requirements.`;
@@ -690,6 +780,7 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       resumeFile: profile.resumeFile,
       displayName: profile.displayName,
       score: finalScore,
+      rawScore,
       recommendation,
       why,
       gaps,
@@ -731,10 +822,15 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       },
       unmetRequirements,
       isEligible,
+      seniorityLevel: expFit.level || 'Mid-level',
       roleClassification: roleClassification.category,
       explanation
     };
-  }).sort((a, b) => b.score - a.score);
+  }).sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
+    return (b.breakdown?.roleMatch?.score || 0) - (a.breakdown?.roleMatch?.score || 0);
+  });
 }
 
 // 7. Job Description Quality Validation
@@ -902,6 +998,7 @@ module.exports = {
   extractCanonicalSkills,
   separateRequiredAndPreferredSkills,
   classifyRole,
+  detectSeniorityLevel,
   calibrateExperienceFit,
   calibrateLocationFit,
   checkMandatoryRequirements,

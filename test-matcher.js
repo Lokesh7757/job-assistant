@@ -538,6 +538,70 @@ test('31. Read-only watchdog metrics query does not mutate or clear job error st
   assert.strictEqual(found2.failureReason, 'Preserve this diagnostic error', 'Failure reason must remain preserved');
 });
 
+// TEST 32: Software Engineer Intern role with 100% tech skills -> Rejected (Ineligible Level)
+test('32. Software Engineer Intern with 100% tech skills -> Rejected, score capped <= 28%', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = {
+    title: 'Software Engineer Intern - Full Stack',
+    raw: 'Hiring Software Engineer Intern. Required skills: Node.js, Express, MongoDB, React, REST APIs, JavaScript. Stipend provided.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const top = ranking[0];
+  assert.strictEqual(top.seniorityLevel, 'Intern', 'Expected seniority level to be Intern');
+  assert.strictEqual(top.isEligible, false, 'Internship must be flagged isEligible: false for ~2 years target');
+  assert.strictEqual(top.recommendation, 'Do not apply', 'Expected recommendation: "Do not apply"');
+  assert.ok(top.score <= 28, `Expected score capped <= 28%, got ${top.score}%`);
+  assert.ok(top.why.toLowerCase().includes('intern'), `Expected why reason to state Internship incompatibility, got: ${top.why}`);
+});
+
+// TEST 33: Fresher / 0 years role -> Ineligible, score capped <= 28%
+test('33. Fresher role (0 years) -> Ineligible, score capped <= 28%', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = {
+    title: 'Graduate Trainee / Fresher Node.js Developer',
+    experience: '0-0 years',
+    raw: 'Hiring Freshers for Node.js backend. Required: Node.js, Express, MongoDB. 0 years experience required.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const top = ranking[0];
+  assert.strictEqual(top.seniorityLevel, 'Fresher', 'Expected seniority level to be Fresher');
+  assert.strictEqual(top.isEligible, false, 'Fresher role must be marked ineligible for ~2 years candidate');
+  assert.strictEqual(top.recommendation, 'Do not apply', 'Expected recommendation: "Do not apply"');
+  assert.ok(top.score <= 28, `Expected score capped <= 28%, got ${top.score}%`);
+});
+
+// TEST 34: Senior Developer role (5+ years) -> Ineligible, score capped <= 28%
+test('34. Senior role requiring 5+ years -> Ineligible, score capped <= 28%', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = {
+    title: 'Senior Backend Engineer',
+    experience: '5+ years',
+    raw: 'Looking for a Senior Backend Engineer with 5+ years of experience in Node.js, Express, MongoDB architecture.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const top = ranking[0];
+  assert.strictEqual(top.isEligible, false, '5+ years role must be marked ineligible for ~2 years candidate');
+  assert.strictEqual(top.recommendation, 'Do not apply', 'Expected recommendation: "Do not apply"');
+  assert.ok(top.score <= 28, `Expected score capped <= 28%, got ${top.score}%`);
+  assert.ok(top.unmetRequirements.some(u => u.includes('5+ years') || u.includes('Senior')), 'Expected 5+ years unmet warning');
+});
+
+// TEST 35: Mid-level Developer (2-4 years) -> Eligible, Approved, score >= 80%
+test('35. Mid-level Developer (2-4 years) -> Eligible, recommendation "Apply", score >= 80%', () => {
+  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const job = {
+    title: 'Full Stack Developer',
+    experience: '2-4 years',
+    raw: 'Hiring Full Stack Developer (2-4 years). Skills: React, Node.js, Express, MongoDB, REST APIs. Pune / Remote.'
+  };
+  const ranking = scoreProfilesAdvanced(job);
+  const top = ranking[0];
+  assert.strictEqual(top.isEligible, true, '2-4 years role must be eligible for ~2 years candidate');
+  assert.strictEqual(top.recommendation, 'Apply', 'Expected recommendation: "Apply"');
+  assert.ok(top.score >= 80, `Expected score >= 80%, got ${top.score}%`);
+  assert.strictEqual(top.id, 'fullstack', 'Expected Full Stack CV to rank #1');
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');
