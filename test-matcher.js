@@ -602,6 +602,77 @@ test('35. Mid-level Developer (2-4 years) -> Eligible, recommendation "Apply", s
   assert.strictEqual(top.id, 'fullstack', 'Expected Full Stack CV to rank #1');
 });
 
+test('36. Concurrent workers can claim a scheduled event only once', async () => {
+  const { db } = require('./db');
+  const eventId = `evt-race-${Date.now()}`;
+  await db.createScheduledEvent({ eventId, jobId: `job-${eventId}`, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
+  const claims = await Promise.all([db.claimScheduledEvent(eventId, 'worker-a'), db.claimScheduledEvent(eventId, 'worker-b')]);
+  assert.strictEqual(claims.filter(Boolean).length, 1);
+});
+
+test('37. Cancellation and event claim have one winning transition', async () => {
+  const { db } = require('./db');
+  const eventId = `evt-cancel-${Date.now()}`; const jobId = `job-${eventId}`;
+  await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
+  const [claim, cancel] = await Promise.all([db.claimScheduledEvent(eventId, 'worker'), db.cancelPendingScheduledEvents(jobId)]);
+  assert.ok(Boolean(claim) !== (cancel.modifiedCount > 0), 'Exactly one state transition should win');
+});
+
+test('38. Finishing an email attempt preserves its original in-flight record data', async () => {
+  const { db } = require('./db');
+  const key = `attempt-history-${Date.now()}`; const attemptId = `attempt-${Date.now()}`;
+  await db.appendEmailAttemptOutcome({ attemptId, jobId: 'job-history', eventId: 'event-history', idempotencyKey: key, recipient: 'hr@example.com', status: 'in_flight', startedAt: new Date() });
+  const finished = await db.finishEmailAttempt(attemptId, { status: 'ambiguous', error: 'SMTP timeout' });
+  assert.strictEqual(finished.attemptId, attemptId);
+  assert.strictEqual(finished.status, 'ambiguous');
+  assert.ok(finished.completedAt);
+  const history = await db.getEmailAttempts(attemptId);
+  assert.strictEqual(history.length, 2, 'Completion must append a new lifecycle record');
+  assert.strictEqual(history[0].status, 'in_flight', 'Original attempt record must remain unchanged');
+  assert.strictEqual(history[1].status, 'ambiguous');
+});
+
+test('39. Expired lease with an in-flight attempt becomes ambiguous, never pending', async () => {
+  const { db } = require('./db');
+  const eventId = `evt-expired-${Date.now()}`; const attemptId = `attempt-${Date.now()}`;
+  await db.createScheduledEvent({ eventId, jobId: `job-${eventId}`, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
+  await db.claimScheduledEvent(eventId, 'worker', -1000);
+  await db.appendEmailAttemptOutcome({ attemptId, jobId: `job-${eventId}`, eventId, idempotencyKey: `key-${eventId}`, recipient: 'hr@example.com', status: 'in_flight', startedAt: new Date() });
+  await db.recoverExpiredScheduledEvents();
+  const state = (await db.getDueScheduledEvents()).find(e => e.eventId === eventId);
+  assert.ok(!state, 'Ambiguous expired event must not be available to automatic dispatch');
+  const attempt = await db.findEmailAttempt(`key-${eventId}`);
+  assert.strictEqual(attempt.status, 'ambiguous');
+  const persistedJob = await db.getJobById(`job-${eventId}`);
+  assert.ok(!persistedJob || persistedJob.status === 'Ambiguous', 'Associated job cannot remain in Sending after ambiguous lease recovery');
+});
+
+test('40. Expired lease without an attempt restores the linked job to Scheduled', async () => {
+  const { db } = require('./db');
+  const eventId = `evt-no-attempt-${Date.now()}`; const jobId = `job-${eventId}`;
+  await db.saveJob({ id: jobId, jobId, status: 'Scheduled', scheduledAt: new Date(Date.now() - 5000).toISOString(), parsed: { title: 'Test role' } });
+  await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 5000), status: 'pending', payload: {} });
+  await db.claimScheduledEvent(eventId, 'crashed-worker', -1000);
+  const recovered = await db.recoverExpiredScheduledEvents();
+  assert.ok(recovered >= 1);
+  assert.strictEqual((await db.getJobById(jobId)).status, 'Scheduled');
+  assert.ok((await db.getDueScheduledEvents()).some(e => e.eventId === eventId));
+});
+
+test('41. Accepted attempt recovered after worker crash is processed without resend', async () => {
+  const { db } = require('./db');
+  const eventId = `evt-accepted-crash-${Date.now()}`; const jobId = `job-${eventId}`; const attemptId = `attempt-${eventId}`; const key = `key-${eventId}`;
+  await db.saveJob({ id: jobId, jobId, status: 'Sending', parsed: { title: 'Test role' } });
+  await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 5000), status: 'pending', payload: {} });
+  await db.claimScheduledEvent(eventId, 'crashed-worker', -1000);
+  await db.appendEmailAttemptOutcome({ attemptId, jobId, eventId, idempotencyKey: key, recipient: 'hr@example.com', status: 'in_flight', startedAt: new Date(Date.now() - 5000) });
+  await db.finishEmailAttempt(attemptId, { status: 'accepted_by_provider', providerMessageId: 'provider-id' });
+  await db.recoverExpiredScheduledEvents();
+  assert.strictEqual((await db.findLatestAttempt(attemptId)).status, 'accepted_by_provider');
+  assert.strictEqual((await db.getJobById(jobId)).status, 'Email sent');
+  assert.ok(!(await db.getDueScheduledEvents()).some(e => e.eventId === eventId));
+});
+
 console.log('\n====================================================');
 console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
 console.log('====================================================\n');

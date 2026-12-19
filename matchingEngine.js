@@ -358,8 +358,7 @@ function detectSeniorityLevel(title = '', rawText = '') {
   const text = `${t} \n ${String(rawText || '').toLowerCase()}`;
 
   // 1. Intern / Internship (MUST be rejected for ~2 years professional developer)
-  if (/\b(?:intern|internship|apprentice|apprenticeship)\b/i.test(t) ||
-      (/\b(?:intern|internship)\b/i.test(text) && !/\b(?:former\s*intern|mentored\s*interns?|led\s*interns?)\b/i.test(text))) {
+  if (/\b(?:intern|internship|apprentice|apprenticeship)\b/i.test(t)) {
     return {
       level: 'Intern',
       isCompatible: false,
@@ -368,8 +367,8 @@ function detectSeniorityLevel(title = '', rawText = '') {
   }
 
   // 2. Fresher / 0 years / College Graduate / Trainee
-  if (/\b(?:fresher|0\s*years?|trainee|college\s*grad(?:uate)?|campus\s*(?:drive|hiring|recruitment)|entry\s*level\s*trainee)\b/i.test(t) ||
-      (/\b(?:only\s*freshers|freshers\s*only|freshers\s*can\s*apply|0\s*to\s*0\s*years?|batch\s*of\s*202[5-7]|graduate\s*trainee)\b/i.test(text))) {
+  if (/\b(?:fresher|0\s*years?|trainee|college\s*grad(?:uate)?|campus\s*(?:drive|hiring|recruitment)|graduate\s*trainee)\b/i.test(t) ||
+      (/\b(?:freshers?\s+only|only\s+freshers?|freshers?\s+can\s+apply|0\s*to\s*0\s*years?)\b/i.test(rawText))) {
     return {
       level: 'Fresher',
       isCompatible: false,
@@ -387,6 +386,7 @@ function detectSeniorityLevel(title = '', rawText = '') {
   }
 
   // 4. Junior
+  if (/\b(?:graduate|grad|entry[- ]level)\b/i.test(t)) return { level: 'Graduate', isCompatible: false, reason: 'Graduate entry roles are intended for candidates starting their professional careers.' };
   if (/\b(?:junior|jr\.?|associate)\b/i.test(t)) {
     return {
       level: 'Junior',
@@ -395,6 +395,9 @@ function detectSeniorityLevel(title = '', rawText = '') {
     };
   }
 
+  if (/\b(?:senior|sr\.?|lead|principal|architect|staff|director|head\s*of)\b/i.test(t)) {
+    return { level: 'Senior', isCompatible: false, reason: 'Senior, lead, or architect role exceeds the target experience level.' };
+  }
   return {
     level: 'Mid-level',
     isCompatible: true,

@@ -1,13 +1,34 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
+const { resolveDuplicateFingerprints } = require('./migrations/resolve-duplicate-fingerprints');
 
 const ROOT = __dirname;
 const DATA_FILE = path.resolve(ROOT, 'data.json');
 
 let isMongoConnected = false;
+let isDbInitialized = false;
+let storageMode = null; // 'mongodb' | 'local' | null
 let mongoConnectionError = null;
+let migrationError = null;
+let _initPromise = null;
+let _initUri = null;
+
+function logStructured(level, event, details = {}) {
+  const entry = {
+    timestamp: new Date().toISOString(),
+    level,
+    component: 'db',
+    event,
+    ...details
+  };
+  const line = JSON.stringify(entry);
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+}
 
 const JobSchema = new mongoose.Schema({
   jobId: { type: String, required: true, unique: true, index: true },
@@ -66,10 +87,10 @@ const JobSchema = new mongoose.Schema({
   messageId: { type: String, default: '' },
   failureReason: { type: String, default: '' },
   linkedinUrl: { type: String, default: '' },
-  fingerprint: { type: String, index: true },
+  fingerprint: { type: String, unique: true, sparse: true, index: true },
   isTelegramConfig: { type: Boolean, default: false },
   telegramOffset: { type: Number, default: 0 }
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 
 const ApplicationSchema = new mongoose.Schema({
   appId: { type: String, required: true, unique: true },
@@ -81,27 +102,32 @@ const ApplicationSchema = new mongoose.Schema({
   status: { type: String, default: 'Email sent' },
   sentAt: { type: Date, default: Date.now },
   messageId: String
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 
 const EmailAttemptSchema = new mongoose.Schema({
-  attemptId: { type: String, required: true, unique: true, index: true },
+  recordId: { type: String, required: true, unique: true, index: true, default: () => crypto.randomUUID() },
+  attemptId: { type: String, required: true, index: true },
   jobId: { type: String, required: true, index: true },
-  idempotencyKey: { type: String, required: true, unique: true, index: true },
+  idempotencyKey: { type: String, required: true, index: true },
   recipient: { type: String, required: true },
   subject: String,
   status: {
     type: String,
-    enum: ['in_flight', 'delivered', 'failed', 'ambiguous'],
+    enum: ['in_flight', 'accepted_by_provider', 'confirmed_failure', 'ambiguous'],
     default: 'in_flight',
     index: true
   },
   startedAt: { type: Date, default: Date.now },
   completedAt: { type: Date, default: null },
   providerMessageId: { type: String, default: '' },
+  providerResponse: { type: String, default: '' },
+  eventId: { type: String, default: '', index: true },
+  failureClass: { type: String, default: '' },
   error: { type: String, default: '' }
-}, { timestamps: true });
-EmailAttemptSchema.index({ idempotencyKey: 1 }, { unique: true });
+}, { timestamps: true, autoIndex: false });
+EmailAttemptSchema.index({ idempotencyKey: 1, createdAt: -1 });
 EmailAttemptSchema.index({ jobId: 1, startedAt: -1 });
+EmailAttemptSchema.index({ attemptId: 1, createdAt: -1 });
 
 const ScheduledEventSchema = new mongoose.Schema({
   eventId: { type: String, required: true, unique: true, index: true },
@@ -109,14 +135,17 @@ const ScheduledEventSchema = new mongoose.Schema({
   scheduledAt: { type: Date, required: true, index: true },
   status: {
     type: String,
-    enum: ['pending', 'claimed', 'processed', 'cancelled'],
+    enum: ['pending', 'claimed', 'processed', 'cancelled', 'ambiguous', 'failed'],
     default: 'pending',
     index: true
   },
   retryCount: { type: Number, default: 0 },
   payload: { type: mongoose.Schema.Types.Mixed, default: {} },
   lastError: { type: String, default: '' }
-}, { timestamps: true });
+  ,claimedAt: { type: Date, default: null }
+  ,leaseExpiresAt: { type: Date, default: null, index: true }
+  ,claimedBy: { type: String, default: '' }
+}, { timestamps: true, autoIndex: false });
 ScheduledEventSchema.index({ status: 1, scheduledAt: 1 });
 
 const ActivityLogSchema = new mongoose.Schema({
@@ -127,7 +156,7 @@ const ActivityLogSchema = new mongoose.Schema({
   details: { type: mongoose.Schema.Types.Mixed, default: {} },
   performedBy: { type: String, default: 'system' }, // 'user' | 'scheduler' | 'watchdog'
   timestamp: { type: Date, default: Date.now, index: true }
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 ActivityLogSchema.index({ entityId: 1, timestamp: -1 });
 
 const SystemHealthSchema = new mongoose.Schema({
@@ -135,7 +164,15 @@ const SystemHealthSchema = new mongoose.Schema({
   lastHeartbeat: { type: Date, default: Date.now },
   metrics: { type: mongoose.Schema.Types.Mixed, default: {} },
   details: { type: String, default: '' }
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
+
+const MigrationSchema = new mongoose.Schema({
+  version: { type: String, required: true, unique: true, index: true },
+  name: { type: String, required: true },
+  status: { type: String, enum: ['completed', 'failed'], required: true },
+  appliedAt: { type: Date, default: Date.now },
+  details: { type: mongoose.Schema.Types.Mixed, default: {} }
+}, { timestamps: true, autoIndex: false });
 
 const Job = mongoose.model('Job', JobSchema);
 const Application = mongoose.model('Application', ApplicationSchema);
@@ -143,12 +180,18 @@ const EmailAttempt = mongoose.model('EmailAttempt', EmailAttemptSchema);
 const ScheduledEvent = mongoose.model('ScheduledEvent', ScheduledEventSchema);
 const ActivityLog = mongoose.model('ActivityLog', ActivityLogSchema);
 const SystemHealth = mongoose.model('SystemHealth', SystemHealthSchema);
+const Migration = mongoose.model('Migration', MigrationSchema);
 
-// ── Local JSON File Helpers (Fallback for Development Only) ──────────────────
+// ── Local JSON File Helpers (Fallback for Development/Test Only) ──────────────
 
 function assertDurableStorage() {
-  if (process.env.NODE_ENV === 'production' && !isMongoConnected) {
-    throw new Error('DURABLE_STORAGE_UNAVAILABLE: MongoDB Atlas connection required in production mode. Local JSON fallback disabled.');
+  const isProd = process.env.NODE_ENV === 'production';
+  const hasMongoUri = Boolean((process.env.MONGODB_URI || '').trim());
+  if ((isProd || hasMongoUri || storageMode === 'mongodb') && !isMongoConnected) {
+    throw new Error('DURABLE_STORAGE_UNAVAILABLE: MongoDB Atlas connection required. Local JSON fallback is disabled.');
+  }
+  if (storageMode === 'mongodb') {
+    throw new Error('DURABLE_STORAGE_UNAVAILABLE: Cannot switch from MongoDB to local storage during an active session.');
   }
 }
 
@@ -176,56 +219,296 @@ function writeLocalData(data) {
   fs.renameSync(tempPath, DATA_FILE);
 }
 
-// ── Connect to MongoDB Atlas with auto-migration ─────────────────────────────
+// ── Versioned MongoDB Migrations & Index Verification ────────────────────────
 
-async function initDatabase() {
-  const uri = (process.env.MONGODB_URI || '').trim();
-  if (!uri) {
-    console.log('ℹ️ MONGODB_URI not provided; using atomic local data.json store.');
-    return;
-  }
+async function runMigrations(options = {}) {
+  await Migration.createIndexes();
 
-  try {
-    console.log('Connecting to MongoDB Atlas...');
-    await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
-    isMongoConnected = true;
-    mongoConnectionError = null;
-    console.log('✅ Connected to MongoDB Atlas successfully!');
-
-    // Auto-migrate from data.json if MongoDB is empty
-    const jobCount = await Job.countDocuments();
-    if (jobCount === 0) {
-      const local = readLocalData();
-      if (local.jobs && local.jobs.length > 0) {
-        console.log(`Migrating ${local.jobs.length} existing jobs from data.json to MongoDB Atlas...`);
-        for (const j of local.jobs) {
-          await Job.create({
-            jobId: j.id,
-            createdAt: j.createdAt ? new Date(j.createdAt) : new Date(),
-            source: j.source || 'manual',
-            sourceUrl: j.sourceUrl || '',
-            parsed: j.parsed || {},
-            ranking: j.ranking || [],
-            selectedProfileId: j.selectedProfileId || 'fullstack',
-            selectedResumeFile: j.selectedResumeFile || 'Lokesh_Khankari.pdf',
-            recipient: j.recipient || j.parsed?.email || '',
-            emailDraft: j.emailDraft || {},
-            status: j.status || 'Needs review',
-            scheduledAt: j.scheduledAt ? new Date(j.scheduledAt) : null,
-            sentAt: j.sentAt ? new Date(j.sentAt) : null,
-            messageId: j.messageId || '',
-            fingerprint: j.fingerprint || ''
-          }).catch(() => {});
+  const migrations = [
+    {
+      version: 'v1_email_attempt_lifecycle_and_record_id',
+      name: 'Migrate EmailAttempt legacy unique indexes and backfill recordId',
+      dependsOn: [],
+      up: async () => {
+        const attemptIndexes = await EmailAttempt.collection.indexes();
+        const droppedLegacyIndexes = [];
+        for (const index of attemptIndexes) {
+          const isLegacyUniqueKey = index.unique && (index.name === 'idempotencyKey_1' || index.name === 'attemptId_1');
+          if (isLegacyUniqueKey) {
+            await EmailAttempt.collection.dropIndex(index.name);
+            droppedLegacyIndexes.push(index.name);
+          }
         }
-        console.log('✅ Migration to MongoDB Atlas complete!');
+
+        const legacyAttempts = await EmailAttempt.collection.find(
+          { $or: [{ recordId: { $exists: false } }, { recordId: null }, { recordId: '' }] },
+          { projection: { _id: 1 } }
+        ).toArray();
+
+        for (const legacy of legacyAttempts) {
+          await EmailAttempt.collection.updateOne(
+            { _id: legacy._id, $or: [{ recordId: { $exists: false } }, { recordId: null }, { recordId: '' }] },
+            { $set: { recordId: crypto.randomUUID() } }
+          );
+        }
+        return { droppedLegacyIndexes, backfilledCount: legacyAttempts.length };
+      }
+    },
+    {
+      version: 'v1_5_resolve_duplicate_job_fingerprints',
+      name: 'Resolve genuine duplicate job fingerprints before enforcing unique sparse index',
+      dependsOn: ['v1_email_attempt_lifecycle_and_record_id'],
+      up: async () => {
+        const drySummary = await resolveDuplicateFingerprints(mongoose.connection.db, { dryRun: true });
+        if (drySummary.groupsFound === 0) {
+          return { groupsFound: 0, resolvedGroups: 0, skipped: true, reason: 'No duplicate fingerprints found' };
+        }
+
+        const dbName = mongoose.connection.db.databaseName || '';
+        const isTestDb = /_test$/i.test(dbName);
+        const isExplicitlyAuthorized =
+          options.allowDuplicateResolution === true ||
+          process.env.JOBFLOW_ALLOW_DUPLICATE_RESOLUTION === 'true';
+
+        if (!isTestDb && !isExplicitlyAuthorized) {
+          throw new Error(
+            `DUPLICATE_RESOLUTION_AUTHORIZATION_REQUIRED: Found ${drySummary.groupsFound} duplicate fingerprint group(s) in non-test database "${dbName}". ` +
+            'Automatic duplicate archival is disabled to protect production data. Review Duplicate-Resolution-Report.md and set JOBFLOW_ALLOW_DUPLICATE_RESOLUTION=true to authorize resolution.'
+          );
+        }
+
+        const result = await resolveDuplicateFingerprints(mongoose.connection.db);
+        if (result.skippedDistinctGroups && result.skippedDistinctGroups.length > 0) {
+          throw new Error(
+            `DUPLICATE_RESOLUTION_MANUAL_REVIEW_REQUIRED: Found ${result.skippedDistinctGroups.length} distinct-content group(s) sharing a fingerprint: ` +
+            result.skippedDistinctGroups.map(g => `${g.fingerprint} (${g.jobIds.join(',')})`).join('; ')
+          );
+        }
+        return result;
+      }
+    },
+    {
+      version: 'v2_job_fingerprint_unique_sparse',
+      name: 'Clean empty job fingerprints, verify uniqueness, and resolve legacy fingerprint_1 conflict',
+      dependsOn: ['v1_5_resolve_duplicate_job_fingerprints'],
+      up: async () => {
+        const unsetResult = await Job.collection.updateMany(
+          { $or: [{ fingerprint: '' }, { fingerprint: null }] },
+          { $unset: { fingerprint: '' } }
+        );
+
+        const duplicates = await Job.collection.aggregate([
+          { $match: { fingerprint: { $type: 'string', $ne: '' } } },
+          { $group: { _id: '$fingerprint', count: { $sum: 1 }, jobIds: { $push: '$jobId' } } },
+          { $match: { count: { $gt: 1 } } }
+        ]).toArray();
+
+        if (duplicates.length > 0) {
+          throw new Error(
+            `MIGRATION_DUPLICATE_FINGERPRINTS: Found ${duplicates.length} duplicate job fingerprint(s). Resolve duplicates before enforcing uniqueness: ${duplicates.map(d => `${d._id} (${d.jobIds.join(',')})`).join('; ')}`
+          );
+        }
+
+        const jobIndexes = await Job.collection.indexes();
+        const droppedConflictingIndexes = [];
+        for (const idx of jobIndexes) {
+          const isFingerprintIdx = idx.name === 'fingerprint_1' || (idx.key && idx.key.fingerprint === 1 && Object.keys(idx.key).length === 1);
+          if (isFingerprintIdx && (!idx.unique || !idx.sparse)) {
+            await Job.collection.dropIndex(idx.name);
+            droppedConflictingIndexes.push(idx.name);
+          }
+        }
+
+        await Job.createIndexes();
+        return {
+          unsetEmptyFingerprints: unsetResult.modifiedCount || 0,
+          droppedConflictingIndexes
+        };
       }
     }
-  } catch (err) {
-    isMongoConnected = false;
-    mongoConnectionError = err.message;
-    console.warn(`⚠️ MongoDB Atlas connection notice: ${err.message}`);
-    console.log('⚡ Active database: Operating seamlessly via local atomic storage fallback.');
+  ];
+
+  for (const m of migrations) {
+    const existing = await Migration.findOne({ version: m.version }).lean();
+    if (existing && existing.status === 'completed') {
+      continue;
+    }
+
+    for (const depVersion of (m.dependsOn || [])) {
+      const depRecord = await Migration.findOne({ version: depVersion, status: 'completed' }).lean();
+      if (!depRecord) {
+        throw new Error(`MIGRATION_DEPENDENCY_UNMET: Migration ${m.version} requires ${depVersion} to complete first.`);
+      }
+    }
+
+    try {
+      logStructured('info', 'migration_start', { version: m.version, name: m.name, dependsOn: m.dependsOn || [] });
+      const details = await m.up();
+      await Migration.findOneAndUpdate(
+        { version: m.version },
+        { version: m.version, name: m.name, status: 'completed', appliedAt: new Date(), details },
+        { upsert: true, new: true }
+      );
+      logStructured('info', 'migration_complete', { version: m.version, details });
+    } catch (err) {
+      await Migration.findOneAndUpdate(
+        { version: m.version },
+        { version: m.version, name: m.name, status: 'failed', appliedAt: new Date(), details: { error: err.message } },
+        { upsert: true, new: true }
+      ).catch(() => {});
+      logStructured('error', 'migration_failed', { version: m.version, error: err.message });
+      throw err;
+    }
   }
+}
+
+async function verifyAllModelIndexes() {
+  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, Migration].map(model => model.createIndexes()));
+
+  const jobIndexes = await Job.collection.indexes();
+  const fpIdx = jobIndexes.find(i => i.key && i.key.fingerprint === 1);
+  if (!fpIdx || !fpIdx.unique || !fpIdx.sparse) {
+    throw new Error('INDEX_VERIFICATION_FAILED: Job.fingerprint unique sparse index is missing or misconfigured.');
+  }
+
+  const attemptIndexes = await EmailAttempt.collection.indexes();
+  const recordIdx = attemptIndexes.find(i => i.key && i.key.recordId === 1);
+  if (!recordIdx || !recordIdx.unique) {
+    throw new Error('INDEX_VERIFICATION_FAILED: EmailAttempt.recordId unique index is missing.');
+  }
+  const legacyUnique = attemptIndexes.find(i => i.unique && (i.name === 'attemptId_1' || i.name === 'idempotencyKey_1'));
+  if (legacyUnique) {
+    throw new Error(`INDEX_VERIFICATION_FAILED: Legacy unique index ${legacyUnique.name} still present on EmailAttempt.`);
+  }
+}
+
+// ── Connect to MongoDB Atlas with single-flight initialization ───────────────
+
+async function initDatabase(options = {}) {
+  if (_initPromise && !options.forceReinit) {
+    return _initPromise;
+  }
+
+  _initPromise = (async () => {
+    const uri = (process.env.MONGODB_URI || '').trim();
+    const isProd = process.env.NODE_ENV === 'production';
+
+    if (!uri) {
+      if (isProd) {
+        const err = new Error('MONGODB_URI_REQUIRED: MONGODB_URI must be configured in production.');
+        mongoConnectionError = err.message;
+        isMongoConnected = false;
+        isDbInitialized = false;
+        _initPromise = null;
+        logStructured('error', 'db_init_failed', { phase: 'configuration', error: err.message });
+        throw err;
+      }
+      storageMode = 'local';
+      isMongoConnected = false;
+      isDbInitialized = true;
+      mongoConnectionError = null;
+      migrationError = null;
+      logStructured('info', 'db_init_local', { storageMode: 'local', message: 'MONGODB_URI not provided; using atomic local data.json store.' });
+      return { mode: 'local', connected: false, initialized: true };
+    }
+
+    // Phase 1: Connection
+    try {
+      if (mongoose.connection.readyState !== 1 || _initUri !== uri) {
+        if (mongoose.connection.readyState !== 0 && _initUri !== uri) {
+          await mongoose.disconnect();
+        }
+        logStructured('info', 'db_connecting', { phase: 'connection' });
+        await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000, connectTimeoutMS: 15000, autoIndex: false });
+      }
+      isMongoConnected = true;
+      _initUri = uri;
+      mongoConnectionError = null;
+    } catch (err) {
+      isMongoConnected = false;
+      isDbInitialized = false;
+      mongoConnectionError = err.message;
+      _initPromise = null;
+      logStructured('error', 'db_connection_failed', { phase: 'connection', error: err.message });
+      throw err;
+    }
+
+    // Phase 2: Versioned Index Migrations
+    try {
+      await runMigrations(options);
+      migrationError = null;
+    } catch (err) {
+      isDbInitialized = false;
+      migrationError = err.message;
+      _initPromise = null;
+      logStructured('error', 'db_migration_failed', { phase: 'migration', error: err.message });
+      throw err;
+    }
+
+    // Phase 3: Index Verification
+    try {
+      await verifyAllModelIndexes();
+    } catch (err) {
+      isDbInitialized = false;
+      migrationError = err.message;
+      _initPromise = null;
+      logStructured('error', 'db_index_verification_failed', { phase: 'index_verification', error: err.message });
+      throw err;
+    }
+
+    storageMode = 'mongodb';
+    isDbInitialized = true;
+    logStructured('info', 'db_init_success', { storageMode: 'mongodb' });
+
+    // Optional one-time local data.json import when MongoDB is empty in dev
+    if (!process.env.JOBFLOW_MONGODB_TEST_URI && process.env.NODE_ENV !== 'test') {
+      const jobCount = await Job.countDocuments();
+      if (jobCount === 0 && fs.existsSync(DATA_FILE)) {
+        let local = { jobs: [] };
+        try { local = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch {}
+        if (local.jobs && local.jobs.length > 0) {
+          logStructured('info', 'local_import_start', { count: local.jobs.length });
+          for (const j of local.jobs) {
+            const doc = {
+              jobId: j.id,
+              createdAt: j.createdAt ? new Date(j.createdAt) : new Date(),
+              source: j.source || 'manual',
+              sourceUrl: j.sourceUrl || '',
+              parsed: j.parsed || {},
+              ranking: j.ranking || [],
+              selectedProfileId: j.selectedProfileId || 'fullstack',
+              selectedResumeFile: j.selectedResumeFile || 'Lokesh_Khankari.pdf',
+              recipient: j.recipient || j.parsed?.email || '',
+              emailDraft: j.emailDraft || {},
+              status: j.status || 'Needs review',
+              scheduledAt: j.scheduledAt ? new Date(j.scheduledAt) : null,
+              sentAt: j.sentAt ? new Date(j.sentAt) : null,
+              messageId: j.messageId || ''
+            };
+            if (j.fingerprint && j.fingerprint.replace(/\|/g, '').trim().length > 5) {
+              doc.fingerprint = j.fingerprint;
+            }
+            await Job.create(doc).catch(() => {});
+          }
+          logStructured('info', 'local_import_complete', { count: local.jobs.length });
+        }
+      }
+    }
+
+    return { mode: 'mongodb', connected: true, initialized: true };
+  })();
+
+  return _initPromise;
+}
+
+function resetDatabaseStateForTests() {
+  isMongoConnected = false;
+  isDbInitialized = false;
+  storageMode = null;
+  mongoConnectionError = null;
+  migrationError = null;
+  _initPromise = null;
+  _initUri = null;
 }
 
 // IST display helper (server-side, used when returning jobs)
@@ -255,8 +538,12 @@ const db = {
   ScheduledEvent,
   ActivityLog,
   SystemHealth,
+  Migration,
   isConnected: () => isMongoConnected,
+  isInitialized: () => isDbInitialized,
+  getStorageMode: () => storageMode,
   getConnectionError: () => mongoConnectionError,
+  getMigrationError: () => migrationError,
   assertDurableStorage,
 
   async getAllJobs() {
@@ -277,24 +564,56 @@ const db = {
   },
 
   async saveJob(jobData) {
+    const cleanData = { ...jobData, jobId: jobData.id || jobData.jobId };
+    if (!cleanData.fingerprint || String(cleanData.fingerprint).replace(/\|/g, '').trim().length <= 5) {
+      delete cleanData.fingerprint;
+    }
     if (isMongoConnected) {
       const doc = await Job.findOneAndUpdate(
-        { jobId: jobData.id || jobData.jobId },
-        { ...jobData, jobId: jobData.id || jobData.jobId },
+        { jobId: cleanData.jobId },
+        cleanData,
         { upsert: true, new: true, setDefaultsOnInsert: true }
       ).lean();
       return withISTFields({ ...doc, id: doc.jobId });
     }
 
     const local = readLocalData();
-    const idx = local.jobs.findIndex(j => j.id === jobData.id);
+    const idx = local.jobs.findIndex(j => j.id === cleanData.id || j.jobId === cleanData.jobId);
     if (idx >= 0) {
-      local.jobs[idx] = { ...local.jobs[idx], ...jobData };
+      local.jobs[idx] = { ...local.jobs[idx], ...cleanData };
     } else {
-      local.jobs.unshift(jobData);
+      local.jobs.unshift(cleanData);
     }
     writeLocalData(local);
-    return withISTFields(jobData);
+    return withISTFields(cleanData);
+  },
+
+  async insertJobIfFingerprintFree(jobData) {
+    const cleanData = { ...jobData, jobId: jobData.id || jobData.jobId };
+    const hasMeaningfulFp = cleanData.fingerprint && String(cleanData.fingerprint).replace(/\|/g, '').trim().length > 5;
+    if (!hasMeaningfulFp) {
+      delete cleanData.fingerprint;
+    }
+
+    if (isMongoConnected) {
+      try {
+        const doc = await Job.create(cleanData);
+        return { job: withISTFields({ ...doc.toObject(), id: doc.jobId }), duplicate: false };
+      } catch (err) {
+        if (err.code !== 11000 || !hasMeaningfulFp) throw err;
+        const existing = await this.findExistingJob(cleanData.fingerprint);
+        if (existing) return { job: existing, duplicate: true };
+        throw err;
+      }
+    }
+    const local = readLocalData();
+    if (hasMeaningfulFp) {
+      const existing = local.jobs.find(j => j.fingerprint && j.fingerprint === cleanData.fingerprint);
+      if (existing) return { job: existing, duplicate: true };
+    }
+    local.jobs.unshift(cleanData);
+    writeLocalData(local);
+    return { job: withISTFields(cleanData), duplicate: false };
   },
 
   async findExistingJob(fingerprint) {
@@ -426,33 +745,50 @@ const db = {
 
   async findEmailAttempt(idempotencyKey) {
     if (isMongoConnected) {
-      return await EmailAttempt.findOne({ idempotencyKey }).lean();
+      return await EmailAttempt.findOne({ idempotencyKey }).sort({ startedAt: -1 }).lean();
     }
     const local = readLocalData();
-    return (local.emailAttempts || []).find(a => a.idempotencyKey === idempotencyKey) || null;
+    return (local.emailAttempts || []).filter(a => a.idempotencyKey === idempotencyKey).sort((a,b) => new Date(b.startedAt)-new Date(a.startedAt))[0] || null;
   },
 
   async completeEmailAttempt(idempotencyKey, updateData) {
-    if (isMongoConnected) {
-      return await EmailAttempt.findOneAndUpdate(
-        { idempotencyKey },
-        { ...updateData, completedAt: new Date() },
-        { new: true }
-      ).lean();
-    }
+    const prior = await this.findEmailAttempt(idempotencyKey);
+    if (!prior) return null;
+    return this.appendEmailAttemptOutcome({ ...prior, ...updateData, recordId: crypto.randomUUID(), completedAt: new Date() });
+  },
+
+  async appendEmailAttemptOutcome(data) {
+    const { _id, __v, createdAt, updatedAt, ...fields } = data;
+    const record = { ...fields, recordId: crypto.randomUUID(), createdAt: new Date() };
+    if (isMongoConnected) return EmailAttempt.create(record);
     const local = readLocalData();
     local.emailAttempts = local.emailAttempts || [];
-    const idx = local.emailAttempts.findIndex(a => a.idempotencyKey === idempotencyKey);
-    if (idx >= 0) {
-      local.emailAttempts[idx] = {
-        ...local.emailAttempts[idx],
-        ...updateData,
-        completedAt: new Date().toISOString()
-      };
-      writeLocalData(local);
-      return local.emailAttempts[idx];
+    if (local.emailAttempts.some(a => a.recordId === record.recordId)) {
+      const err = new Error('Duplicate attempt record ID'); err.code = 11000; throw err;
     }
-    return null;
+    local.emailAttempts.push(record); writeLocalData(local); return record;
+  },
+
+  async finishEmailAttempt(attemptId, outcome) {
+    const attempt = await this.findLatestAttempt(attemptId);
+    if (!attempt) return null;
+    if (attempt.status !== 'in_flight') return null;
+    return this.appendEmailAttemptOutcome({ ...attempt, ...outcome, recordId: crypto.randomUUID(), completedAt: new Date() });
+  },
+
+  async findLatestAttempt(attemptId) {
+    if (isMongoConnected) return EmailAttempt.findOne({ attemptId }).sort({ createdAt: -1 }).lean();
+    return (readLocalData().emailAttempts || []).filter(a => a.attemptId === attemptId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
+  },
+
+  async getEmailAttempts(attemptId) {
+    if (isMongoConnected) return EmailAttempt.find({ attemptId }).sort({ createdAt: 1 }).lean();
+    return (readLocalData().emailAttempts || []).filter(a => a.attemptId === attemptId).sort((a,b) => new Date(a.createdAt || a.startedAt)-new Date(b.createdAt || b.startedAt));
+  },
+
+  async findLatestAttemptForEvent(eventId) {
+    if (isMongoConnected) return EmailAttempt.findOne({ eventId }).sort({ createdAt: -1 }).lean();
+    return (readLocalData().emailAttempts || []).filter(a => a.eventId === eventId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
   },
 
   // ── System Health & Scheduler Heartbeats ───────────────────────────────────
@@ -576,11 +912,13 @@ const db = {
     );
   },
 
-  async claimScheduledEvent(eventId) {
+  async claimScheduledEvent(eventId, workerId = 'scheduler', leaseMs = 120000) {
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() + leaseMs);
     if (isMongoConnected) {
       return await ScheduledEvent.findOneAndUpdate(
-        { eventId, status: 'pending' },
-        { status: 'claimed' },
+        { eventId, status: 'pending', scheduledAt: { $lte: now } },
+        { status: 'claimed', claimedAt: now, leaseExpiresAt, claimedBy: workerId },
         { new: true }
       ).lean();
     }
@@ -588,8 +926,226 @@ const db = {
     const evt = (local.scheduledEvents || []).find(e => e.eventId === eventId && e.status === 'pending');
     if (!evt) return null;
     evt.status = 'claimed';
+    evt.claimedAt = now;
+    evt.leaseExpiresAt = leaseExpiresAt;
+    evt.claimedBy = workerId;
     writeLocalData(local);
     return evt;
+  },
+
+  async claimNextScheduledEvent(workerId = 'scheduler', leaseMs = 120000) {
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() + leaseMs);
+    if (isMongoConnected) return ScheduledEvent.findOneAndUpdate(
+      { status: 'pending', scheduledAt: { $lte: now } },
+      { status: 'claimed', claimedAt: now, leaseExpiresAt, claimedBy: workerId },
+      { sort: { scheduledAt: 1 }, new: true }
+    ).lean();
+    const local = readLocalData();
+    const evt = (local.scheduledEvents || []).filter(e => e.status === 'pending' && new Date(e.scheduledAt) <= now).sort((a,b) => new Date(a.scheduledAt)-new Date(b.scheduledAt))[0];
+    if (!evt) return null;
+    evt.status = 'claimed'; evt.claimedAt = now.toISOString(); evt.leaseExpiresAt = leaseExpiresAt.toISOString(); evt.claimedBy = workerId;
+    writeLocalData(local); return evt;
+  },
+
+  async ownsScheduledEvent(eventId, workerId) {
+    const now = new Date();
+    if (isMongoConnected) {
+      return Boolean(await ScheduledEvent.exists({
+        eventId,
+        status: 'claimed',
+        claimedBy: workerId,
+        leaseExpiresAt: { $gt: now }
+      }));
+    }
+    return (readLocalData().scheduledEvents || []).some(
+      e => e.eventId === eventId && e.status === 'claimed' && e.claimedBy === workerId && (!e.leaseExpiresAt || new Date(e.leaseExpiresAt) > now)
+    );
+  },
+
+  async transitionScheduledEvent(eventId, workerId, status, lastError = '') {
+    if (isMongoConnected) return ScheduledEvent.findOneAndUpdate({ eventId, status: 'claimed', claimedBy: workerId }, { status, lastError, claimedBy: '', leaseExpiresAt: null, updatedAt: new Date() }, { new: true }).lean();
+    const local = readLocalData(); const event = (local.scheduledEvents || []).find(e => e.eventId === eventId && e.status === 'claimed' && e.claimedBy === workerId);
+    if (!event) return null;
+    event.status = status; event.lastError = lastError; event.claimedBy = ''; event.leaseExpiresAt = null;
+    writeLocalData(local); return event;
+  },
+
+  async incrementScheduledEventRetry(eventId, workerId, lastError = '', backoffMs = null) {
+    const now = new Date();
+    if (isMongoConnected) {
+      const current = await ScheduledEvent.findOne({ eventId, status: 'claimed', claimedBy: workerId }).lean();
+      if (!current) return null;
+      const delayMs = backoffMs !== null ? backoffMs : Math.min(30000 * Math.pow(2, current.retryCount || 0), 15 * 60 * 1000);
+      const nextScheduledAt = new Date(now.getTime() + delayMs);
+      return ScheduledEvent.findOneAndUpdate(
+        { eventId, status: 'claimed', claimedBy: workerId },
+        { $inc: { retryCount: 1 }, $set: { status: 'pending', lastError, scheduledAt: nextScheduledAt, claimedBy: '', leaseExpiresAt: null, claimedAt: null } },
+        { new: true }
+      ).lean();
+    }
+    const local = readLocalData(); const event = (local.scheduledEvents || []).find(e => e.eventId === eventId && e.status === 'claimed' && e.claimedBy === workerId);
+    if (!event) return null;
+    const delayMs = backoffMs !== null ? backoffMs : Math.min(30000 * Math.pow(2, event.retryCount || 0), 15 * 60 * 1000);
+    event.retryCount = (event.retryCount || 0) + 1;
+    event.status = 'pending';
+    event.lastError = lastError;
+    event.scheduledAt = new Date(now.getTime() + delayMs).toISOString();
+    event.claimedBy = ''; event.leaseExpiresAt = null; event.claimedAt = null;
+    writeLocalData(local); return event;
+  },
+
+  async recoverExpiredScheduledEvents(options = {}) {
+    const now = new Date(); let recovered = 0;
+    const maxRetries = options.maxRetries ?? 2;
+    const baseBackoffMs = options.backoffMs ?? 30000;
+
+    if (isMongoConnected) {
+      const expired = await ScheduledEvent.find({ status: 'claimed', leaseExpiresAt: { $lte: now } }).lean();
+      for (const event of expired) {
+        const attempt = await EmailAttempt.findOne({ eventId: event.eventId }).sort({ createdAt: -1 }).lean();
+        if (attempt) {
+          if (attempt.status === 'accepted_by_provider') {
+            await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'processed', lastError: '', claimedBy: '', leaseExpiresAt: null });
+            const jobDoc = await Job.findOneAndUpdate(
+              { jobId: event.jobId },
+              { status: 'Email sent', sentAt: attempt.completedAt || now, messageId: attempt.providerMessageId || '', scheduledAt: null, failureReason: '' },
+              { new: true }
+            ).lean();
+            const existingApp = await Application.findOne({ jobId: event.jobId, status: 'Email sent' }).lean();
+            if (!existingApp) {
+              await Application.create({
+                appId: crypto.randomUUID(),
+                jobId: event.jobId,
+                company: jobDoc?.parsed?.company || 'Not specified',
+                title: jobDoc?.parsed?.title || 'Not specified',
+                recipient: attempt.recipient || jobDoc?.recipient || '',
+                profileId: jobDoc?.selectedProfileId || 'fullstack',
+                status: 'Email sent',
+                sentAt: attempt.completedAt || now,
+                messageId: attempt.providerMessageId || ''
+              }).catch(() => {});
+            }
+            recovered++;
+            continue;
+          }
+          if (attempt.status === 'in_flight') {
+            await this.appendEmailAttemptOutcome({
+              ...attempt,
+              recordId: crypto.randomUUID(),
+              status: 'ambiguous',
+              failureClass: 'worker_lease_expired',
+              error: 'Worker lease expired during unresolved send.',
+              completedAt: now
+            });
+          }
+          if (attempt.status === 'confirmed_failure') {
+            const canRetry = (event.retryCount || 0) < maxRetries;
+            const delayMs = Math.min(baseBackoffMs * Math.pow(2, event.retryCount || 0), 15 * 60 * 1000);
+            if (canRetry) {
+              await ScheduledEvent.updateOne(
+                { eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } },
+                { status: 'pending', $inc: { retryCount: 1 }, scheduledAt: new Date(now.getTime() + delayMs), lastError: attempt.error || 'Confirmed failure recovered for retry.', claimedBy: '', leaseExpiresAt: null, claimedAt: null }
+              );
+            } else {
+              await ScheduledEvent.updateOne(
+                { eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } },
+                { status: 'failed', lastError: attempt.error || 'Retry limit reached.', claimedBy: '', leaseExpiresAt: null }
+              );
+            }
+            await Job.updateOne(
+              { jobId: event.jobId, status: 'Sending' },
+              { status: canRetry ? 'Scheduled' : 'Schedule failed', failureReason: attempt.error || 'Confirmed SMTP failure.' }
+            );
+            recovered++;
+            continue;
+          }
+          await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'ambiguous', lastError: 'Attempt requires reconciliation.', claimedBy: '', leaseExpiresAt: null });
+          await Job.updateOne({ jobId: event.jobId, status: 'Sending' }, { status: 'Ambiguous', failureReason: 'Worker lease expired while email outcome was unresolved.' });
+          recovered++;
+        } else {
+          const result = await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'pending', claimedAt: null, leaseExpiresAt: null, claimedBy: '' });
+          if (result.modifiedCount) {
+            await Job.updateOne({ jobId: event.jobId, status: { $nin: ['Email sent', 'Ambiguous'] } }, { status: 'Scheduled', failureReason: '' });
+            recovered += result.modifiedCount;
+          }
+        }
+      }
+
+      // Partial state reconciliation for jobs stuck in Sending whose attempt already finished
+      const sendingJobs = await Job.find({ status: 'Sending' }).lean();
+      for (const job of sendingJobs) {
+        const latestAttempt = await EmailAttempt.findOne({ jobId: job.jobId }).sort({ createdAt: -1 }).lean();
+        if (!latestAttempt) continue;
+        if (latestAttempt.status === 'accepted_by_provider') {
+          await Job.updateOne(
+            { jobId: job.jobId, status: 'Sending' },
+            { status: 'Email sent', sentAt: latestAttempt.completedAt || now, messageId: latestAttempt.providerMessageId || '', scheduledAt: null, failureReason: '' }
+          );
+          if (latestAttempt.eventId) {
+            await ScheduledEvent.updateOne({ eventId: latestAttempt.eventId, status: { $in: ['pending', 'claimed'] } }, { status: 'processed', claimedBy: '', leaseExpiresAt: null, lastError: '' });
+          }
+          recovered++;
+        } else if (latestAttempt.status === 'ambiguous') {
+          await Job.updateOne(
+            { jobId: job.jobId, status: 'Sending' },
+            { status: 'Ambiguous', failureReason: latestAttempt.error || 'Email outcome ambiguous; requires reconciliation.' }
+          );
+          if (latestAttempt.eventId) {
+            await ScheduledEvent.updateOne({ eventId: latestAttempt.eventId, status: { $in: ['pending', 'claimed'] } }, { status: 'ambiguous', claimedBy: '', leaseExpiresAt: null });
+          }
+          recovered++;
+        }
+      }
+
+      return recovered;
+    }
+    const local = readLocalData(); let changed = false;
+    for (const event of (local.scheduledEvents || [])) {
+      if (event.status !== 'claimed' || !event.leaseExpiresAt || new Date(event.leaseExpiresAt) > now) continue;
+      const attempt = (local.emailAttempts || []).filter(a => a.eventId === event.eventId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0];
+      if (attempt) {
+        if (attempt.status === 'accepted_by_provider') {
+          event.status = 'processed'; event.claimedBy = ''; event.leaseExpiresAt = null; event.lastError = '';
+          const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+          if (job) { job.status = 'Email sent'; job.sentAt = attempt.completedAt || now.toISOString(); job.messageId = attempt.providerMessageId || ''; job.scheduledAt = null; }
+          recovered++; changed = true; continue;
+        }
+        if (attempt.status === 'confirmed_failure') {
+          const canRetry = (event.retryCount || 0) < maxRetries;
+          const delayMs = Math.min(baseBackoffMs * Math.pow(2, event.retryCount || 0), 15 * 60 * 1000);
+          if (canRetry) {
+            event.status = 'pending'; event.retryCount = (event.retryCount || 0) + 1;
+            event.scheduledAt = new Date(now.getTime() + delayMs).toISOString();
+            event.claimedBy = ''; event.leaseExpiresAt = null; event.claimedAt = null;
+          } else {
+            event.status = 'failed'; event.claimedBy = ''; event.leaseExpiresAt = null;
+          }
+          const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+          if (job) job.status = event.status === 'pending' ? 'Scheduled' : 'Schedule failed';
+          recovered++; changed = true; continue;
+        }
+        if (attempt.status === 'in_flight') local.emailAttempts.push({ ...attempt, recordId: crypto.randomUUID(), status: 'ambiguous', failureClass: 'worker_lease_expired', completedAt: now.toISOString(), createdAt: now.toISOString() });
+        event.status = 'ambiguous'; event.claimedBy = ''; event.leaseExpiresAt = null;
+        const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+        if (job && job.status === 'Sending') { job.status = 'Ambiguous'; job.failureReason = 'Worker lease expired while email outcome was unresolved.'; }
+        recovered++;
+      }
+      else {
+        event.status = 'pending'; event.claimedAt = null; event.leaseExpiresAt = null; event.claimedBy = ''; recovered++;
+        const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+        if (job && !['Email sent', 'Ambiguous'].includes(job.status)) { job.status = 'Scheduled'; job.failureReason = ''; }
+      }
+      changed = true;
+    }
+    if (changed) writeLocalData(local); return recovered;
+  },
+
+  async cancelPendingScheduledEvents(jobId) {
+    if (isMongoConnected) return ScheduledEvent.updateMany({ jobId, status: 'pending' }, { status: 'cancelled', updatedAt: new Date() });
+    const local = readLocalData(); let modifiedCount = 0;
+    (local.scheduledEvents || []).forEach(e => { if (e.jobId === jobId && e.status === 'pending') { e.status = 'cancelled'; modifiedCount++; } });
+    if (modifiedCount) writeLocalData(local); return { modifiedCount };
   },
 
   async completeScheduledEvent(eventId, status = 'processed', lastError = '') {
@@ -660,7 +1216,66 @@ const db = {
       ? (local.activityLogs || []).filter(l => l.entityId === entityId)
       : (local.activityLogs || []);
     return list.slice(0, limit);
+  },
+
+  async getWatchdogCounts() {
+    const now = new Date();
+    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+    if (isMongoConnected) {
+      const [
+        scheduledEventCount,
+        overdueEventCount,
+        failedEventCount,
+        ambiguousAttemptCount,
+        oldestUnprocessedEvent
+      ] = await Promise.all([
+        ScheduledEvent.countDocuments({ status: 'pending' }),
+        ScheduledEvent.countDocuments({ status: 'pending', scheduledAt: { $lte: fiveMinutesAgo } }),
+        ScheduledEvent.countDocuments({ status: 'failed' }),
+        EmailAttempt.countDocuments({ status: 'ambiguous' }),
+        ScheduledEvent.findOne({ status: 'pending', scheduledAt: { $lte: now } }).sort({ scheduledAt: 1 }).lean()
+      ]);
+      return {
+        scheduledEventCount,
+        overdueEventCount,
+        failedEventCount,
+        ambiguousAttemptCount,
+        oldestUnprocessedEvent: oldestUnprocessedEvent ? {
+          eventId: oldestUnprocessedEvent.eventId,
+          jobId: oldestUnprocessedEvent.jobId,
+          scheduledAt: oldestUnprocessedEvent.scheduledAt
+        } : null
+      };
+    }
+    const local = readLocalData();
+    const events = local.scheduledEvents || [];
+    const pendingEvents = events.filter(e => e.status === 'pending');
+    const overdueEvents = pendingEvents.filter(e => e.scheduledAt && new Date(e.scheduledAt) <= fiveMinutesAgo);
+    const failedEvents = events.filter(e => e.status === 'failed');
+    const duePending = pendingEvents.filter(e => e.scheduledAt && new Date(e.scheduledAt) <= now).sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
+    const attempts = local.emailAttempts || [];
+    // Count distinct attemptIds whose latest record is ambiguous
+    const latestByAttempt = new Map();
+    for (const a of attempts) {
+      latestByAttempt.set(a.attemptId, a);
+    }
+    let ambiguousAttemptCount = 0;
+    for (const a of latestByAttempt.values()) {
+      if (a.status === 'ambiguous') ambiguousAttemptCount++;
+    }
+    const oldest = duePending[0] || null;
+    return {
+      scheduledEventCount: pendingEvents.length,
+      overdueEventCount: overdueEvents.length,
+      failedEventCount: failedEvents.length,
+      ambiguousAttemptCount,
+      oldestUnprocessedEvent: oldest ? {
+        eventId: oldest.eventId,
+        jobId: oldest.jobId,
+        scheduledAt: oldest.scheduledAt
+      } : null
+    };
   }
 };
 
-module.exports = { initDatabase, db };
+module.exports = { initDatabase, resetDatabaseStateForTests, db };

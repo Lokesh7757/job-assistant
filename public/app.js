@@ -6,9 +6,54 @@ let applicantName = 'Applicant';
 let currentTab = 'dashboard';
 let sendMode = 'now'; // 'now' or 'schedule'
 let currentJobId = null;
+let activeDialogId = null;
+let dialogReturnFocus = null;
 
 const $ = id => document.getElementById(id);
 const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function activateDialog(id, focusSelector = 'button, input, select, textarea') {
+  const dialog = $(id);
+  if (!dialog) return;
+  dialogReturnFocus = document.activeElement;
+  activeDialogId = id;
+  dialog.setAttribute('aria-hidden', 'false');
+  dialog.classList.remove('hidden');
+  requestAnimationFrame(() => dialog.querySelector(focusSelector)?.focus());
+}
+
+function deactivateDialog(id) {
+  const dialog = $(id);
+  if (!dialog) return;
+  dialog.setAttribute('aria-hidden', 'true');
+  dialog.classList.add('hidden');
+  if (activeDialogId === id) {
+    activeDialogId = null;
+    const returnFocus = dialogReturnFocus;
+    dialogReturnFocus = null;
+    if (returnFocus?.isConnected) returnFocus.focus();
+  }
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (activeDialogId) {
+      event.preventDefault();
+      if (activeDialogId === 'confirmModal') $('confirmCancelBtn')?.click();
+      else if (activeDialogId === 'editModal') closeEditModal();
+      else closeModal();
+      return;
+    }
+    closeSidebar();
+  }
+  if (event.key === 'Tab' && activeDialogId) {
+    const dialog = $(activeDialogId)?.querySelector('[role="dialog"], [role="alertdialog"]');
+    const controls = [...(dialog?.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || [])].filter(el => el.offsetParent !== null);
+    if (!controls.length) return;
+    if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls.at(-1).focus(); }
+    else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0].focus(); }
+  }
+});
 
 // ========================================================
 // TOAST NOTIFICATION SYSTEM
@@ -81,10 +126,10 @@ function showConfirmDialog({
     const cancelBtn = $('confirmCancelBtn');
     cancelBtn.textContent = cancelText;
 
-    modal.classList.remove('hidden');
+    activateDialog('confirmModal', '#confirmCancelBtn');
 
     function cleanup(result) {
-      modal.classList.add('hidden');
+      deactivateDialog('confirmModal');
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
       resolve(result);
@@ -98,31 +143,24 @@ function showConfirmDialog({
   });
 }
 
-// Extract and persist API Key from URL if provided (e.g. ?api_key=secret)
-try {
-  const urlParams = new URLSearchParams(window.location.search);
-  const keyParam = urlParams.get('api_key') || urlParams.get('key');
-  if (keyParam) {
-    localStorage.setItem('jobflow_api_key', keyParam.trim());
-  }
-} catch {}
+// In-memory session API key (never persisted in localStorage or read from URL query params)
+let sessionApiKey = '';
 
 // API Client
 async function api(url, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...options.headers };
-  const storedKey = localStorage.getItem('jobflow_api_key');
-  if (storedKey && !headers['X-API-Key'] && !headers['Authorization']) {
-    headers['X-API-Key'] = storedKey;
+  if (sessionApiKey && !headers['X-API-Key'] && !headers['Authorization']) {
+    headers['X-API-Key'] = sessionApiKey;
   }
 
   const r = await fetch(url, { ...options, headers });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && !storedKey) {
+    if (r.status === 401 && !sessionApiKey) {
       const entered = window.prompt('API Key required for access. Please enter your APP_API_KEY:');
       if (entered) {
-        localStorage.setItem('jobflow_api_key', entered.trim());
-        headers['X-API-Key'] = entered.trim();
+        sessionApiKey = entered.trim();
+        headers['X-API-Key'] = sessionApiKey;
         const retryR = await fetch(url, { ...options, headers });
         const retryData = await retryR.json().catch(() => ({}));
         if (!retryR.ok) throw new Error(retryData.error || 'Request failed');
@@ -146,13 +184,21 @@ function toISTDisplay(isoString) {
 
 // Mobile Sidebar Controls
 function toggleSidebar() {
-  $('appSidebar')?.classList.toggle('open');
-  $('sidebarOverlay')?.classList.toggle('active');
+  const open = !$('appSidebar')?.classList.contains('open');
+  $('appSidebar')?.classList.toggle('open', open);
+  $('sidebarOverlay')?.classList.toggle('active', open);
+  $('sidebarToggleBtn')?.setAttribute('aria-expanded', String(open));
+  $('sidebarToggleBtn')?.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+  $('sidebarCloseBtn')?.setAttribute('aria-expanded', String(open));
+  if (open) $('sidebarCloseBtn')?.focus();
 }
 
 function closeSidebar() {
   $('appSidebar')?.classList.remove('open');
   $('sidebarOverlay')?.classList.remove('active');
+  $('sidebarToggleBtn')?.setAttribute('aria-expanded', 'false');
+  $('sidebarToggleBtn')?.setAttribute('aria-label', 'Open navigation');
+  $('sidebarCloseBtn')?.setAttribute('aria-expanded', 'false');
 }
 
 $('sidebarToggleBtn')?.addEventListener('click', toggleSidebar);
@@ -172,6 +218,8 @@ window.switchTab = tabId => {
   currentTab = tabId;
   document.querySelectorAll('.nav-tab').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === tabId);
+    if (b.dataset.tab === tabId) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab-view').forEach(v => {
     v.classList.toggle('active', v.id === `view-${tabId}`);
@@ -182,6 +230,7 @@ window.switchTab = tabId => {
   }
 
   closeSidebar();
+  if (window.matchMedia('(max-width: 1024px)').matches && document.activeElement?.closest('#appSidebar')) $('mainContent')?.focus();
 
   if (tabId === 'feed') renderJobFeed();
   if (tabId === 'scheduled') renderScheduledQueue();
@@ -194,6 +243,8 @@ document.querySelectorAll('.nav-tab').forEach(btn => {
 
 // Refresh All Data
 async function refresh() {
+  $('mainContent')?.setAttribute('aria-busy', 'true');
+  ['recentJobs', 'recentActivity', 'jobsFeedContainer', 'scheduledList', 'applicationsTableContainer'].forEach(id => $(id)?.setAttribute('aria-busy', 'true'));
   try {
     const [health, profiles, jobList, scheduledList, apps] = await Promise.all([
       api('/api/health'),
@@ -230,8 +281,16 @@ async function refresh() {
     renderScheduledQueue();
     renderApplicationsTable();
     renderSettingsView(health);
+    $('refreshNotice')?.classList.add('hidden');
   } catch (err) {
     console.error('Refresh error:', err);
+    if ($('refreshNotice')) {
+      $('refreshNotice').textContent = `Could not refresh JobFlow data: ${err.message}. Use Refresh to try again.`;
+      $('refreshNotice').classList.remove('hidden');
+    }
+  } finally {
+    $('mainContent')?.setAttribute('aria-busy', 'false');
+    ['recentJobs', 'recentActivity', 'jobsFeedContainer', 'scheduledList', 'applicationsTableContainer'].forEach(id => $(id)?.setAttribute('aria-busy', 'false'));
   }
 }
 
@@ -333,9 +392,9 @@ function renderDashboardStats() {
           <div class="pipeline-item" style="border-left: 3px solid var(--color-emerald);">
             <div class="pipeline-info">
               <strong>🚀 Sent: ${escapeHtml(item.title)}</strong>
-              <span>Delivered to ${escapeHtml(item.company)} · ${escapeHtml(timeStr)}</span>
+            <span>Accepted by provider for ${escapeHtml(item.company)} · ${escapeHtml(timeStr)}</span>
             </div>
-            <span class="status-tag sent">Delivered</span>
+            <span class="status-tag sent">Accepted</span>
           </div>
         `;
       }
@@ -386,6 +445,7 @@ function renderJobFeed() {
     const p = j.parsed || {};
     const selected = (j.ranking || []).find(x => x.id === j.selectedProfileId) || j.ranking?.[0] || {};
     const score = selected.score || 0;
+    const validationScore = j.jobValidationScore ?? j.qualityScore;
     const isSent = j.status === 'Email sent' || Boolean(j.sentAt);
 
     // Authoritative Recommendation ("Apply" vs "Do not apply") & Explanations
@@ -478,6 +538,7 @@ function renderJobFeed() {
             <span class="rec-badge ${recommendation === 'Apply' ? 'rec-apply' : 'rec-reject'}">
               ${recommendation === 'Apply' ? '✓ Apply' : '✗ Do not apply'} · ${score}%
             </span>
+            ${validationScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">Job validation: ${validationScore}%</div>` : ''}
             ${selected.legacyScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">(Legacy Keyword: ${selected.legacyScore}%)</div>` : ''}
           </div>
         </div>
@@ -602,12 +663,12 @@ function renderApplicationsTable() {
       <tbody>
         ${applications.map(a => `
           <tr>
-            <td><strong>${escapeHtml(a.title)}</strong></td>
-            <td>${escapeHtml(a.company)}</td>
-            <td><code style="font-family:var(--font-mono); font-size:12px;">${escapeHtml(a.recipient)}</code></td>
-            <td>${escapeHtml(a.profileId || 'Full Stack')}</td>
-            <td>${escapeHtml(new Date(a.sentAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
-            <td><span class="status-tag sent">Delivered via Gmail</span></td>
+            <td data-label="Role"><strong>${escapeHtml(a.title)}</strong></td>
+            <td data-label="Company">${escapeHtml(a.company)}</td>
+            <td data-label="Recipient"><code style="font-family:var(--font-mono); font-size:12px;">${escapeHtml(a.recipient)}</code></td>
+            <td data-label="CV profile">${escapeHtml(a.profileId || 'Full Stack')}</td>
+            <td data-label="Accepted">${escapeHtml(new Date(a.sentAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
+            <td data-label="Status"><span class="status-tag sent">Accepted by provider</span></td>
           </tr>
         `).join('')}
       </tbody>
@@ -852,7 +913,7 @@ window.openEmailModal = async id => {
     $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning());
   }
 
-  $('modal').classList.remove('hidden');
+  activateDialog('modal', '#toEmail');
 };
 
 function setAttachmentLabel() {
@@ -983,7 +1044,7 @@ $('actionBtn').addEventListener('click', async () => {
       });
       closeModal();
       await refresh();
-      showToast('Application email sent successfully.', 'success');
+      showToast('Email accepted by the provider. Inbox delivery is not confirmed.', 'success');
     } else {
       $('actionBtnText').textContent = 'Queuing Schedule...';
       const scheduledAt = new Date($('scheduleDateTime').value);
@@ -1001,7 +1062,7 @@ $('actionBtn').addEventListener('click', async () => {
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
-    showToast('We couldn’t send the email. Please check your email configuration and try again.', 'error');
+    showToast(sendMode === 'schedule' ? 'The email could not be scheduled. Review the message and try again.' : 'The email could not be sent. Check the error details and email configuration.', 'error');
   } finally {
     $('actionBtn').disabled = false;
     setSendMode(sendMode);
@@ -1009,7 +1070,7 @@ $('actionBtn').addEventListener('click', async () => {
 });
 
 function closeModal() {
-  $('modal').classList.add('hidden');
+  deactivateDialog('modal');
 }
 
 $('closeModal').addEventListener('click', closeModal);
@@ -1067,11 +1128,11 @@ window.openEditModal = id => {
   $('editUrl').value = p.url || j.sourceUrl || '';
   $('editSkills').value = (p.skills || []).join(', ');
   $('editModalError').classList.add('hidden');
-  $('editModal').classList.remove('hidden');
+  activateDialog('editModal', '#editTitle');
 };
 
 function closeEditModal() {
-  $('editModal').classList.add('hidden');
+  deactivateDialog('editModal');
 }
 
 $('closeEditModal')?.addEventListener('click', closeEditModal);

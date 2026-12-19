@@ -8,8 +8,9 @@
     "build": "node -e \"console.log('Build ready')\"",
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test-matcher.js",
-    "test-email": "node test-gmail.js"
+    "test": "node test-matcher.js && node test-reliability.js && node test-url-normalization.js",
+    "test-email": "node test-gmail.js",
+    "test:mongo": "node test-mongo-integration.js"
   },
   "engines": {
     "node": ">=20"

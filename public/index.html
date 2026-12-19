@@ -24,27 +24,27 @@
             <div class="brand-sub" id="applicantDisplay">Applicant Assistant</div>
           </div>
         </div>
-        <button class="sidebar-close-btn" id="sidebarCloseBtn" aria-label="Close sidebar">✕</button>
+        <button class="sidebar-close-btn" id="sidebarCloseBtn" aria-label="Close navigation" aria-expanded="false">✕</button>
       </div>
 
       <div class="sidebar-nav-container">
         <div class="nav-section-title">PIPELINE</div>
-        <nav class="sidebar-nav" role="tablist">
-          <button class="nav-tab active" data-tab="dashboard">
+        <nav class="sidebar-nav" aria-label="Pipeline">
+          <button class="nav-tab active" data-tab="dashboard" aria-current="page" aria-controls="view-dashboard">
             <span class="tab-icon">📊</span>
             <span class="tab-text">Dashboard</span>
           </button>
-          <button class="nav-tab" data-tab="feed">
+          <button class="nav-tab" data-tab="feed" aria-controls="view-feed">
             <span class="tab-icon">📋</span>
             <span class="tab-text">Job Feed</span>
             <span class="counter-badge" id="badge-jobs">0</span>
           </button>
-          <button class="nav-tab" data-tab="scheduled">
+          <button class="nav-tab" data-tab="scheduled" aria-controls="view-scheduled">
             <span class="tab-icon">⏰</span>
             <span class="tab-text">Scheduled</span>
             <span class="counter-badge scheduled-badge" id="badge-scheduled">0</span>
           </button>
-          <button class="nav-tab" data-tab="applications">
+          <button class="nav-tab" data-tab="applications" aria-controls="view-applications">
             <span class="tab-icon">📬</span>
             <span class="tab-text">Sent History</span>
             <span class="counter-badge" id="badge-apps">0</span>
@@ -52,8 +52,8 @@
         </nav>
 
         <div class="nav-section-title" style="margin-top:10px;">MANAGEMENT</div>
-        <nav class="sidebar-nav">
-          <button class="nav-tab" data-tab="settings">
+        <nav class="sidebar-nav" aria-label="Management">
+          <button class="nav-tab" data-tab="settings" aria-controls="view-settings">
             <span class="tab-icon">⚙️</span>
             <span class="tab-text">Settings & CVs</span>
           </button>
@@ -85,7 +85,7 @@
       <!-- Top Bar Header -->
       <header class="top-bar">
         <div class="top-bar-left">
-          <button class="sidebar-toggle-btn" id="sidebarToggleBtn" aria-label="Toggle navigation">
+          <button class="sidebar-toggle-btn" id="sidebarToggleBtn" aria-label="Open navigation" aria-controls="appSidebar" aria-expanded="false">
             <span>☰</span>
           </button>
           <div class="breadcrumb-container">
@@ -96,12 +96,13 @@
         </div>
 
         <div class="top-bar-right">
-          <button class="btn-secondary btn-sm" onclick="refresh()">↻ Refresh</button>
+          <button class="btn-secondary btn-sm" aria-label="Refresh data" onclick="refresh()">↻ <span class="topbar-button-label">Refresh</span></button>
           <button class="btn-primary btn-sm" onclick="switchTab('dashboard'); document.getElementById('jobText')?.focus();">+ Add Job</button>
         </div>
       </header>
 
-      <main class="main-content">
+      <main class="main-content" id="mainContent" tabindex="-1" aria-busy="false">
+    <div id="refreshNotice" class="app-notice hidden" role="alert"></div>
     <!-- VIEW 1: DASHBOARD -->
     <section id="view-dashboard" class="tab-view active">
       <!-- KPI Stats Row -->
@@ -121,7 +122,7 @@
             <span class="stat-icon">🚀</span>
           </div>
           <div class="stat-value" id="stat-sent-apps">0</div>
-          <div class="stat-sub">Delivered via Gmail SMTP</div>
+          <div class="stat-sub">Accepted by the email provider</div>
         </div>
 
         <div class="stat-card highlight-indigo">
@@ -154,11 +155,11 @@
         </div>
 
         <div class="input-group">
-          <textarea id="jobText" rows="6" placeholder="Example:&#10;🚨 Hiring: Senior Node.js Developer&#10;Company: Innovate Labs&#10;Location: Remote / Bangalore&#10;Experience: 3-5 Years&#10;Required Skills: Node.js, Express, MongoDB, AWS, Docker&#10;Apply: hr@innovatelabs.com"></textarea>
+          <textarea id="jobText" rows="6" aria-label="Job description" placeholder="Example:&#10;🚨 Hiring: Senior Node.js Developer&#10;Company: Innovate Labs&#10;Location: Remote / Bangalore&#10;Experience: 3-5 Years&#10;Required Skills: Node.js, Express, MongoDB, AWS, Docker&#10;Apply: hr@innovatelabs.com"></textarea>
         </div>
 
         <div class="form-row">
-          <input id="sourceUrl" placeholder="Original post URL or Telegram link (optional)">
+          <input id="sourceUrl" aria-label="Original post URL or Telegram link (optional)" placeholder="Original post URL or Telegram link (optional)">
           <div style="display:flex; gap:8px;">
             <button id="validateBtn" type="button" class="btn-secondary">
               <span>🔍 Validate & Review</span>
@@ -240,7 +241,7 @@
             <h3>Recent Job Pipeline</h3>
             <button class="btn-text" onclick="switchTab('feed')">View all jobs ↗</button>
           </div>
-          <div id="recentJobs" class="pipeline-list">Loading jobs...</div>
+          <div id="recentJobs" class="pipeline-list" aria-live="polite" aria-busy="true">Loading jobs...</div>
         </div>
 
         <div class="panel">
@@ -248,7 +249,7 @@
             <h3>Upcoming & Sent Highlights</h3>
             <button class="btn-text" onclick="switchTab('scheduled')">View scheduled ↗</button>
           </div>
-          <div id="recentActivity" class="pipeline-list">Loading activity...</div>
+          <div id="recentActivity" class="pipeline-list" aria-live="polite" aria-busy="true">Loading activity...</div>
         </div>
       </div>
     </section>
@@ -259,12 +260,12 @@
         <div class="toolbar">
           <div class="search-box">
             <span class="search-icon">🔍</span>
-            <input type="text" id="jobSearch" placeholder="Search by title, company, or skills (e.g. Node.js, React)...">
+            <input type="search" id="jobSearch" aria-label="Search jobs by title, company, or skills" placeholder="Search by title, company, or skills (e.g. Node.js, React)...">
           </div>
 
           <div class="filter-group">
             <span class="filter-label">Filter:</span>
-            <select id="statusFilter">
+          <select id="statusFilter" aria-label="Filter jobs by status">
               <option value="all">All Statuses</option>
               <option value="Needs review">Needs Review</option>
               <option value="Saved">Saved</option>
@@ -276,7 +277,7 @@
 
           <div class="filter-group">
             <span class="filter-label">Sort:</span>
-            <select id="sortFilter">
+          <select id="sortFilter" aria-label="Sort jobs">
               <option value="score">Highest Match Score</option>
               <option value="newest">Newest First</option>
             </select>
@@ -286,7 +287,7 @@
         </div>
       </div>
 
-      <div id="jobsFeedContainer" class="jobs-grid">
+      <div id="jobsFeedContainer" class="jobs-grid" aria-live="polite" aria-busy="true">
         <div class="empty-state">Loading your job postings...</div>
       </div>
     </section>
@@ -302,7 +303,7 @@
           <button class="btn-secondary" onclick="refresh()">↻ Refresh Queue</button>
         </div>
 
-        <div id="scheduledList" class="scheduled-container">
+        <div id="scheduledList" class="scheduled-container" aria-live="polite" aria-busy="true">
           <div class="empty-state">No emails scheduled right now. Use the email modal to schedule an application for tomorrow!</div>
         </div>
       </div>
@@ -314,12 +315,12 @@
         <div class="section-head">
           <div>
             <h2>Sent Applications History</h2>
-            <p>Every application email dispatched via Gmail SMTP is logged here with delivery timestamps and CV profiles.</p>
+        <p>Application emails accepted by the email provider are listed here with timestamps and selected CV profiles.</p>
           </div>
           <button class="btn-secondary" onclick="refresh()">↻ Refresh</button>
         </div>
 
-        <div id="applicationsTableContainer" class="table-container">
+        <div id="applicationsTableContainer" class="table-container" aria-live="polite" aria-busy="true">
           <div class="empty-state">No applications sent yet.</div>
         </div>
       </div>
@@ -368,8 +369,8 @@
   </div> <!-- /.app-layout -->
 
   <!-- EMAIL MODAL WITH SCHEDULING CONTROLS -->
-  <div id="modal" class="modal-overlay hidden">
-    <div class="modal-box">
+  <div id="modal" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalJobSubtitle">
       <div class="modal-header">
         <div>
           <h2 id="modalTitle">Review & Dispatch Application</h2>
@@ -444,11 +445,11 @@
   </div>
 
   <!-- EDIT JOB MODAL -->
-  <div id="editModal" class="modal-overlay hidden">
-    <div class="modal-box">
+  <div id="editModal" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
       <div class="modal-header">
         <div>
-          <h2>Edit Job Details</h2>
+          <h2 id="editModalTitle">Edit Job Details</h2>
           <div class="modal-subtitle">Update extracted fields and re-run CV matching</div>
         </div>
         <button class="btn-close" id="closeEditModal" aria-label="Close">✕</button>
@@ -505,8 +506,8 @@
   </div>
 
   <!-- CONFIRMATION MODAL -->
-  <div id="confirmModal" class="modal-overlay hidden">
-    <div class="modal-box confirm-modal-box">
+  <div id="confirmModal" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-box confirm-modal-box" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
       <div class="confirm-modal-content">
         <div class="confirm-icon-wrap" id="confirmIconWrap">
           <span id="confirmIcon">🗑️</span>
@@ -525,7 +526,7 @@
   </div>
 
   <!-- TOAST NOTIFICATION CONTAINER -->
-  <div id="toastContainer" class="toast-container"></div>
+  <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script src="/app.js"></script>
 </body>
