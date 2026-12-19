@@ -17,11 +17,11 @@ function cleanText(s = '') {
 }
 
 function loadEnvironment() {
-  require('dotenv').config({ override: true });
+  require('dotenv').config();
   if (!process.env.GMAIL_USER) {
     const examplePath = path.resolve(ROOT, '.env.example');
     if (fs.existsSync(examplePath)) {
-      require('dotenv').config({ path: examplePath, override: true });
+      require('dotenv').config({ path: examplePath });
     }
   }
 }
