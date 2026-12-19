@@ -73,7 +73,7 @@ function constantTimeEquals(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-// Security: Production-Hardened API Key & Bearer Token Authentication
+// Security: Production-Hardened API Key & Bearer Token Authentication by lokesh
 function requireAuth(req, res, next) {
   const isProd = process.env.NODE_ENV === 'production';
   const apiKey = (process.env.APP_API_KEY || '').trim();
