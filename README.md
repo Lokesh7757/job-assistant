@@ -1,6 +1,6 @@
 # Personal Job Application Assistant (Hardened Edition)
 
-A secure, private personal dashboard for collecting developer job postings from Telegram, ranking suitable CVs, preparing personalized job application emails, and dispatching them via Gmail with attachments.
+A personal dashboard for collecting developer job postings from Telegram, ranking suitable CVs, preparing personalized job application emails, and dispatching them via Gmail with attachments.
 
 ## Key Features & Hardening
 - **Multi-CV Matching**: Scores jobs across four developer profiles (React, Node.js, Angular, Full Stack) and selects the best-matching resume PDF.
@@ -10,7 +10,7 @@ A secure, private personal dashboard for collecting developer job postings from 
   - **Anti-Spam Rate Limiting**: Restricts email dispatch frequency (max 10 emails / 15 minutes) to protect your Gmail account against abuse or Google lockouts.
   - **CSRF & Origin Verification**: Rejects cross-site request forgery attacks on state-mutating actions.
   - **HTTP Security Headers**: Enforces strict CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and Referrer policies.
-  - **Optional API Key Auth**: Restricts dashboard access when hosted on a LAN or server via `APP_API_KEY`.
+  - **Unauthenticated Dashboard API**: The dashboard API has no app-level authentication. Deploy only behind trusted access controls; scheduled dispatch remains protected by `CRON_SECRET`.
   - **Thread-Safe Atomic Storage**: Prevents file corruption and race conditions during simultaneous Telegram polling and user actions.
 
 ---
@@ -35,7 +35,6 @@ A secure, private personal dashboard for collecting developer job postings from 
    GMAIL_USER=your_email@gmail.com
    GMAIL_APP_PASSWORD=your_google_app_password
    USER_FULL_NAME=Your Full Name
-   APP_API_KEY=optional_secret_api_key
    PORT=3000
    ```
 

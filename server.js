@@ -73,30 +73,6 @@ function constantTimeEquals(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-// Security: Production-Hardened API Key & Bearer Token Authentication by lokesh
-function requireAuth(req, res, next) {
-  const isProd = process.env.NODE_ENV === 'production';
-  const apiKey = (process.env.APP_API_KEY || '').trim();
-
-  if (!apiKey) {
-    if (isProd) {
-      return res.status(500).json({ error: 'Server misconfiguration: APP_API_KEY must be set in production.' });
-    }
-    return next();
-  }
-
-  let providedKey = req.headers['x-api-key'];
-  const authHeader = req.headers['authorization'] || '';
-  if (!providedKey && authHeader.startsWith('Bearer ')) {
-    providedKey = authHeader.slice(7).trim();
-  }
-
-  if (!providedKey || !constantTimeEquals(String(providedKey), apiKey)) {
-    return res.status(401).json({ error: 'Unauthorized: Valid API key required in Authorization or X-API-Key header.' });
-  }
-  next();
-}
-
 // Security: Sliding Window Rate Limiter for Sensitive Actions
 const emailSendTracker = new Map();
 function rateLimitEmailSending(req, res, next) {
@@ -675,7 +651,6 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     applicantName,
-    authRequired: Boolean(process.env.APP_API_KEY),
     telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
     gmailConfigured: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
     mongoConfigured: Boolean(process.env.MONGODB_URI),
@@ -695,7 +670,7 @@ app.get('/api/profiles', (_req, res) => {
   })));
 });
 
-app.get('/api/jobs', requireAuth, async (_req, res) => {
+app.get('/api/jobs', async (_req, res) => {
   try {
     const jobs = await db.getAllJobs();
     res.json(jobs);
@@ -704,7 +679,7 @@ app.get('/api/jobs', requireAuth, async (_req, res) => {
   }
 });
 
-app.get('/api/scheduled', requireAuth, async (_req, res) => {
+app.get('/api/scheduled', async (_req, res) => {
   try {
     const list = await db.getScheduledJobs();
     res.json(list);
@@ -713,7 +688,7 @@ app.get('/api/scheduled', requireAuth, async (_req, res) => {
   }
 });
 
-app.post('/api/validate', requireAuth, async (req, res) => {
+app.post('/api/validate', async (req, res) => {
   const raw = cleanText(req.body?.text);
   const sourceUrl = cleanText(req.body?.sourceUrl);
 
@@ -757,7 +732,7 @@ app.post('/api/validate', requireAuth, async (req, res) => {
   });
 });
 
-app.post('/api/analyze', requireAuth, async (req, res) => {
+app.post('/api/analyze', async (req, res) => {
   const raw = cleanText(req.body?.text);
   if (!raw || raw.length < 10) {
     return res.status(400).json({ error: 'Please paste a job post with at least a few details.' });
@@ -770,7 +745,7 @@ app.post('/api/analyze', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/jobs/:id/email', requireAuth, async (req, res) => {
+app.post('/api/jobs/:id/email', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -798,7 +773,7 @@ app.post('/api/jobs/:id/email', requireAuth, async (req, res) => {
 });
 
 // Instant Send
-app.post('/api/jobs/:id/send', requireAuth, rateLimitEmailSending, async (req, res) => {
+app.post('/api/jobs/:id/send', rateLimitEmailSending, async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -816,7 +791,7 @@ app.post('/api/jobs/:id/send', requireAuth, rateLimitEmailSending, async (req, r
 });
 
 // Schedule Email for Later
-app.post('/api/jobs/:id/schedule', requireAuth, async (req, res) => {
+app.post('/api/jobs/:id/schedule', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -888,7 +863,7 @@ app.post('/api/jobs/:id/schedule', requireAuth, async (req, res) => {
 });
 
 // Cancel Scheduled Email
-app.post('/api/jobs/:id/cancel-schedule', requireAuth, async (req, res) => {
+app.post('/api/jobs/:id/cancel-schedule', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -914,7 +889,7 @@ app.post('/api/jobs/:id/cancel-schedule', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/applications', requireAuth, async (_req, res) => {
+app.get('/api/applications', async (_req, res) => {
   try {
     const apps = await db.getAllApplications();
     res.json(apps);
@@ -923,7 +898,7 @@ app.get('/api/applications', requireAuth, async (_req, res) => {
   }
 });
 
-app.post('/api/jobs/:id/status', requireAuth, async (req, res) => {
+app.post('/api/jobs/:id/status', async (req, res) => {
   const allowed = ['Needs review', 'Saved', 'Scheduled', 'Applied manually', 'Interview', 'Rejected', 'Not relevant'];
   if (!allowed.includes(req.body.status)) {
     return res.status(400).json({ error: 'Invalid status value.' });
@@ -944,7 +919,7 @@ app.post('/api/jobs/:id/status', requireAuth, async (req, res) => {
 });
 
 // Edit / Update Job Details
-app.put('/api/jobs/:id', requireAuth, async (req, res) => {
+app.put('/api/jobs/:id', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -1002,7 +977,7 @@ app.put('/api/jobs/:id', requireAuth, async (req, res) => {
 });
 
 // Delete Job from MongoDB / local storage (Blocked for sent applications)
-app.delete('/api/jobs/:id', requireAuth, async (req, res) => {
+app.delete('/api/jobs/:id', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -1049,8 +1024,8 @@ app.all(['/api/scheduler/dispatch-due', '/api/cron/dispatch-due'], async (req, r
   }
 });
 
-// Read-Only Scheduler Watchdog & Operational Metrics Endpoint (Protected)
-app.get('/api/scheduler/watchdog', requireAuth, async (req, res) => {
+// Read-Only Scheduler Watchdog & Operational Metrics Endpoint
+app.get('/api/scheduler/watchdog', async (req, res) => {
   try {
     const now = new Date();
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
@@ -1112,8 +1087,8 @@ app.get('/api/scheduler/watchdog', requireAuth, async (req, res) => {
   }
 });
 
-// Dedicated Reconcile Endpoint (Protected Mutation with Audit Trail)
-app.post('/api/scheduler/reconcile', requireAuth, async (req, res) => {
+// Dedicated Reconcile Endpoint (Mutation with Audit Trail)
+app.post('/api/scheduler/reconcile', async (req, res) => {
   try {
     const { jobId, action, notes, messageId } = req.body || {};
     if (!jobId || !action) {
@@ -1214,7 +1189,7 @@ app.post('/api/scheduler/reconcile', requireAuth, async (req, res) => {
 });
 
 // Activity Logs Endpoint (Audit Trail)
-app.get('/api/activity-logs', requireAuth, async (req, res) => {
+app.get('/api/activity-logs', async (req, res) => {
   try {
     const entityId = req.query.entityId || null;
     const limit = parseInt(req.query.limit, 10) || 50;
@@ -1226,7 +1201,7 @@ app.get('/api/activity-logs', requireAuth, async (req, res) => {
 });
 
 // Dynamic Role-Specific Email Generator for Chosen Profile
-app.post('/api/jobs/:id/generate-email', requireAuth, async (req, res) => {
+app.post('/api/jobs/:id/generate-email', async (req, res) => {
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
@@ -1337,7 +1312,6 @@ function validateProductionConfig() {
   if (process.env.NODE_ENV !== 'production') return;
   const missing = [];
   if (!(process.env.MONGODB_URI || '').trim()) missing.push('MONGODB_URI');
-  if (!(process.env.APP_API_KEY || '').trim()) missing.push('APP_API_KEY');
   if (!(process.env.CRON_SECRET || '').trim()) missing.push('CRON_SECRET');
   if (missing.length > 0) {
     throw new Error(`PRODUCTION_CONFIG_ERROR: Missing mandatory environment variables: ${missing.join(', ')}`);

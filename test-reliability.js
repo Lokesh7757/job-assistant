@@ -48,9 +48,8 @@ async function run() {
 
   app.resetSmtpTransport();
 
-  // Security & Auth separation checks (APP_API_KEY vs CRON_SECRET, no query param secrets)
+  // Dashboard API is unauthenticated; scheduled dispatch still requires CRON_SECRET.
   const http = require('http');
-  process.env.APP_API_KEY = 'app-secret-123';
   process.env.CRON_SECRET = 'cron-secret-456';
   process.env.SCHEDULER_ENABLED = 'false';
   const server = app.listen(0);
@@ -66,16 +65,12 @@ async function run() {
   });
 
   try {
-    // 1. Protected endpoints reject missing key even with same-origin header
-    const noAuthJobs = await req('GET', '/api/jobs', { Origin: `http://127.0.0.1:${port}` });
-    assert.strictEqual(noAuthJobs.status, 401, 'Protected /api/jobs must reject missing API key even with same-origin header');
+    const jobsRes = await req('GET', '/api/jobs');
+    assert.strictEqual(jobsRes.status, 200, 'Dashboard API must not require an app API key');
+    const applicationsRes = await req('GET', '/api/applications');
+    assert.strictEqual(applicationsRes.status, 200, 'Applications endpoint must not require an app API key');
 
-    // 2. Query param secret must not authorize
-    const queryAuthJobs = await req('GET', `/api/jobs?api_key=${process.env.APP_API_KEY}`);
-    assert.strictEqual(queryAuthJobs.status, 401, 'API key in query parameter must be rejected');
-
-    // 3. Valid X-API-Key authorizes protected endpoint & watchdog returns all required metrics
-    const watchdogRes = await req('GET', '/api/scheduler/watchdog', { 'X-API-Key': process.env.APP_API_KEY });
+    const watchdogRes = await req('GET', '/api/scheduler/watchdog');
     assert.strictEqual(watchdogRes.status, 200);
     assert.ok('scheduledEventCount' in watchdogRes.body.metrics);
     assert.ok('overdueEventCount' in watchdogRes.body.metrics);
@@ -84,14 +79,12 @@ async function run() {
     assert.ok('dbConnected' in watchdogRes.body.metrics);
     assert.ok('dbInitialized' in watchdogRes.body.metrics);
 
-    // 4. Cron endpoint rejects APP_API_KEY and accepts only CRON_SECRET
-    const cronWithAppKey = await req('POST', '/api/scheduler/dispatch-due', { Authorization: `Bearer ${process.env.APP_API_KEY}` });
-    assert.strictEqual(cronWithAppKey.status, 401, 'Cron endpoint must NOT accept APP_API_KEY');
+    const cronWithoutSecret = await req('POST', '/api/scheduler/dispatch-due');
+    assert.strictEqual(cronWithoutSecret.status, 401, 'Cron endpoint must require CRON_SECRET');
     const cronWithCronKey = await req('POST', '/api/scheduler/dispatch-due', { Authorization: `Bearer ${process.env.CRON_SECRET}` });
     assert.strictEqual(cronWithCronKey.status, 200, 'Cron endpoint must accept CRON_SECRET');
   } finally {
     server.close();
-    delete process.env.APP_API_KEY;
     delete process.env.CRON_SECRET;
     delete process.env.SCHEDULER_ENABLED;
   }
