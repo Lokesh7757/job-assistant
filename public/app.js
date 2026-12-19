@@ -145,6 +145,17 @@ function showConfirmDialog({
 
 // In-memory session API key (never persisted in localStorage or read from URL query params)
 let sessionApiKey = '';
+let apiKeyPromptPromise = null;
+
+function promptForApiKey() {
+  if (!apiKeyPromptPromise) {
+    apiKeyPromptPromise = Promise.resolve()
+      .then(() => window.prompt('API Key required for access. Please enter your APP_API_KEY:'))
+      .then(entered => entered?.trim() || '')
+      .finally(() => { apiKeyPromptPromise = null; });
+  }
+  return apiKeyPromptPromise;
+}
 
 // API Client
 async function api(url, options = {}) {
@@ -153,19 +164,23 @@ async function api(url, options = {}) {
     headers['X-API-Key'] = sessionApiKey;
   }
 
-  const r = await fetch(url, { ...options, headers });
+  let r = await fetch(url, { ...options, headers });
+  let enteredApiKey = '';
+  if (r.status === 401) {
+    sessionApiKey = '';
+    enteredApiKey = await promptForApiKey();
+    if (enteredApiKey) {
+      sessionApiKey = enteredApiKey;
+      headers['X-API-Key'] = enteredApiKey;
+      r = await fetch(url, { ...options, headers });
+      if (r.status === 401) sessionApiKey = '';
+    }
+  }
+
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && !sessionApiKey) {
-      const entered = window.prompt('API Key required for access. Please enter your APP_API_KEY:');
-      if (entered) {
-        sessionApiKey = entered.trim();
-        headers['X-API-Key'] = sessionApiKey;
-        const retryR = await fetch(url, { ...options, headers });
-        const retryData = await retryR.json().catch(() => ({}));
-        if (!retryR.ok) throw new Error(retryData.error || 'Request failed');
-        return retryData;
-      }
+    if (r.status === 401 && enteredApiKey) {
+      throw new Error('Invalid APP_API_KEY. Check the Production value in Vercel and redeploy before retrying.');
     }
     throw new Error(data.error || 'Request failed');
   }
