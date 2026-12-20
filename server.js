@@ -7,7 +7,6 @@ const nodemailer = require('nodemailer');
 const { initDatabase, db } = require('./db');
 const { getPipeline, updatePipeline, TRANSITIONS } = require('./applicationPipeline');
 const { refreshSavedRankings } = require('./rankingRefresh');
-const { reviewPdf } = require('./pdfReview');
 let smtpTransportFactory = options => nodemailer.createTransport(options);
 const DEFAULT_MAX_CONFIRMED_RETRIES = 2;
 
@@ -677,6 +676,7 @@ app.get('/api/profiles/:id/review-pdf', async (req, res) => {
   const profile = PROFILES.find(p => p.id === req.params.id);
   if (!profile) return res.status(404).json({ error: 'Unknown CV profile.' });
   try {
+    const { reviewPdf } = require('./pdfReview');
     const file = resolveResumePath(profile);
     if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'CV PDF not found.' });
     res.json(await reviewPdf(await fs.promises.readFile(file)));
