@@ -191,6 +191,7 @@ $('sidebarOverlay')?.addEventListener('click', closeSidebar);
 const tabTitles = {
   dashboard: 'Dashboard',
   feed: 'Job Pipeline & Feed',
+  pipeline: 'Job Pipeline',
   scheduled: 'Scheduled Queue',
   applications: 'Sent Applications History',
   settings: 'Settings & CV Profiles'
@@ -198,7 +199,7 @@ const tabTitles = {
 
 window.switchTab = tabId => {
   currentTab = tabId;
-  document.querySelectorAll('.nav-tab').forEach(b => {
+  document.querySelectorAll('.nav-tab[data-tab]').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === tabId);
     if (b.dataset.tab === tabId) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -215,65 +216,100 @@ window.switchTab = tabId => {
   if (window.matchMedia('(max-width: 1024px)').matches && document.activeElement?.closest('#appSidebar')) $('mainContent')?.focus();
 
   if (tabId === 'feed') renderJobFeed();
+  if (tabId === 'pipeline') renderPipeline();
   if (tabId === 'scheduled') renderScheduledQueue();
   if (tabId === 'applications') renderApplicationsTable();
 };
 
-document.querySelectorAll('.nav-tab').forEach(btn => {
+window.openDiscover = () => {
+  switchTab('dashboard');
+  $('jobText')?.focus();
+};
+window.openProfiles = () => {
+  switchTab('settings');
+  $('profilesListContainer')?.scrollIntoView({ block: 'start' });
+};
+
+document.querySelectorAll('.nav-tab[data-tab]').forEach(btn => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-// Refresh All Data
+let refreshSequence = 0;
+let lastHealth = null;
+const resourceState = {};
+
+function sectionError(id, message) {
+  const target = $(id);
+  if (!target) return;
+  target.replaceChildren();
+  const text = document.createElement('p');
+  text.textContent = message;
+  const retry = document.createElement('button');
+  retry.className = 'btn-secondary';
+  retry.textContent = 'Retry';
+  retry.addEventListener('click', refresh);
+  target.append(text, retry);
+}
+
+// Each section can finish independently. A slow request cannot hold the others open.
 async function refresh() {
-  $('mainContent')?.setAttribute('aria-busy', 'true');
-  ['recentJobs', 'recentActivity', 'jobsFeedContainer', 'scheduledList', 'applicationsTableContainer'].forEach(id => $(id)?.setAttribute('aria-busy', 'true'));
-  try {
-    const [health, profiles, jobList, scheduledList, apps] = await Promise.all([
-      api('/api/health'),
-      api('/api/profiles'),
-      api('/api/jobs'),
-      api('/api/scheduled'),
-      api('/api/applications')
-    ]);
-
-    applicantName = health.applicantName || 'Applicant';
-    $('applicantDisplay').textContent = `${applicantName} · Assistant`;
-    if ($('sidebarUserName')) $('sidebarUserName').textContent = applicantName;
-    if ($('userAvatar')) {
-      const initials = applicantName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'LK';
-      $('userAvatar').textContent = initials;
+  const sequence = ++refreshSequence;
+  const resources = {
+    health: ['/api/health', []], profiles: ['/api/profiles', ['profilesListContainer']],
+    jobs: ['/api/jobs', ['recentJobs', 'jobsFeedContainer', 'pipelineList', 'upcomingFollowups']],
+    scheduled: ['/api/scheduled', ['scheduledList']],
+    applications: ['/api/applications', ['applicationsTableContainer']]
+  };
+  const load = async (name, [url, sections]) => {
+    resourceState[name] = 'loading';
+    sections.forEach(id => { const el = $(id); if (el) { el.setAttribute('aria-busy', 'true'); el.classList.add('is-loading'); } });
+    try {
+      const data = await api(url, { signal: AbortSignal.timeout(15000) });
+      if (sequence !== refreshSequence) return;
+      resourceState[name] = 'ready';
+      if (name === 'health') {
+        lastHealth = data;
+        applicantName = data.applicantName || 'Applicant';
+        $('applicantDisplay').textContent = `${applicantName} · Assistant`;
+        $('sidebarUserName').textContent = applicantName;
+        $('userAvatar').textContent = applicantName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
+        updateStatusPills(data);
+      } else if (name === 'profiles') { profilesList = data || []; renderProfiles(); }
+      else if (name === 'jobs') {
+        jobs = data || [];
+        $('badge-jobs').textContent = jobs.length;
+        renderDashboardStats(); renderJobFeed(); renderPipeline();
+      } else if (name === 'scheduled') {
+        scheduledJobs = data || [];
+        $('badge-scheduled').textContent = scheduledJobs.length;
+        renderScheduledQueue();
+        if (resourceState.jobs === 'ready') renderDashboardStats();
+      } else {
+        applications = data || [];
+        $('badge-apps').textContent = applications.length;
+        renderApplicationsTable();
+        if (resourceState.jobs === 'ready') renderDashboardStats();
+      }
+      if (lastHealth && resourceState.profiles === 'ready') renderSettingsView(lastHealth);
+    } catch (err) {
+      if (sequence !== refreshSequence) return;
+      resourceState[name] = 'error';
+      sections.forEach(id => sectionError(id, `Could not load ${name}. ${err.message}`));
+      if (name === 'jobs') {
+        ['stat-total-jobs', 'stat-sent-apps', 'stat-suitable', 'stat-shortlisted', 'stat-interviews', 'stat-offers', 'stat-top-match'].forEach(id => { $(id).textContent = '—'; });
+        $('dailySummary').textContent = 'Job summary unavailable.';
+        $('dashboardFunnel').textContent = 'Funnel unavailable.';
+      }
+      if (name === 'scheduled') $('stat-scheduled-apps').textContent = '—';
+      if (['scheduled', 'applications'].includes(name) && resourceState.jobs === 'ready') renderDashboardStats();
+      if (name === 'health') {
+        ['setting-db-info', 'setting-gmail-info', 'setting-telegram-info'].forEach(id => { if ($(id)) $(id).textContent = 'Status unavailable. Use Refresh to retry.'; });
+      }
+    } finally {
+      if (sequence === refreshSequence) sections.forEach(id => { const el = $(id); if (el) { el.setAttribute('aria-busy', 'false'); el.classList.remove('is-loading'); } });
     }
-
-    profilesList = profiles || [];
-    jobs = jobList || [];
-    scheduledJobs = scheduledList || [];
-    applications = apps || [];
-
-    // Update Status Indicators
-    updateStatusPills(health);
-
-    // Update Badges & Counters
-    $('badge-jobs').textContent = jobs.length;
-    $('badge-scheduled').textContent = scheduledJobs.length;
-    $('badge-apps').textContent = applications.length;
-
-    // Render Views
-    renderDashboardStats();
-    renderJobFeed();
-    renderScheduledQueue();
-    renderApplicationsTable();
-    renderSettingsView(health);
-    $('refreshNotice')?.classList.add('hidden');
-  } catch (err) {
-    console.error('Refresh error:', err);
-    if ($('refreshNotice')) {
-      $('refreshNotice').textContent = `Could not refresh JobFlow data: ${err.message}. Use Refresh to try again.`;
-      $('refreshNotice').classList.remove('hidden');
-    }
-  } finally {
-    $('mainContent')?.setAttribute('aria-busy', 'false');
-    ['recentJobs', 'recentActivity', 'jobsFeedContainer', 'scheduledList', 'applicationsTableContainer'].forEach(id => $(id)?.setAttribute('aria-busy', 'false'));
-  }
+  };
+  await Promise.allSettled(Object.entries(resources).map(([name, spec]) => load(name, spec)));
 }
 
 function updateStatusPills(health) {
@@ -297,13 +333,54 @@ function updateStatusPills(health) {
 }
 
 // 1. DASHBOARD TAB
+function indiaDate(value = new Date()) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const part = type => parts.find(p => p.type === type).value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function reachedStage(job, stage) {
+  const p = job.pipeline || {};
+  const stages = [p.stage, ...(p.timeline || []).flatMap(e => [e.from, e.to])];
+  if (stage === 'Applied') return stages.some(s => ['Applied', 'Follow-up Due', 'Interview', 'Offer'].includes(s));
+  return stages.includes(stage);
+}
+
+function suitableJob(job) {
+  return (job.ranking || []).some(r => r.isEligible === true && r.recommendation === 'Apply');
+}
+
 function renderDashboardStats() {
   $('stat-total-jobs').textContent = jobs.length;
-  $('stat-sent-apps').textContent = applications.length;
-  $('stat-scheduled-apps').textContent = scheduledJobs.length;
+  const suitable = jobs.filter(suitableJob);
+  const applied = jobs.filter(j => reachedStage(j, 'Applied'));
+  const interviews = jobs.filter(j => reachedStage(j, 'Interview'));
+  const offers = jobs.filter(j => reachedStage(j, 'Offer'));
+  $('stat-sent-apps').textContent = applied.length;
+  $('stat-scheduled-apps').textContent = resourceState.scheduled === 'ready' ? scheduledJobs.length : '—';
+  $('stat-suitable').textContent = suitable.length;
+  $('stat-shortlisted').textContent = jobs.filter(j => j.pipeline?.stage === 'Shortlisted').length;
+  $('stat-interviews').textContent = interviews.length;
+  $('stat-offers').textContent = offers.length;
+  const today = indiaDate();
+  const newToday = jobs.filter(j => indiaDate(j.createdAt) === today).length;
+  const updatesToday = jobs.reduce((n, j) => n + (j.pipeline?.timeline || []).filter(e => indiaDate(e.at) === today).length, 0);
+  $('dailySummary').textContent = `${newToday} jobs discovered today · ${updatesToday} pipeline updates`;
+  const suitableIds = new Set(suitable.map(j => j.id));
+  const suitableApplied = applied.filter(j => suitableIds.has(j.id));
+  const funnel = [['Discovered', jobs.length], ['Suitable', suitable.length], ['Applied', suitableApplied.length], ['Interview', interviews.filter(j => suitableIds.has(j.id)).length], ['Offer', offers.filter(j => suitableIds.has(j.id)).length]];
+  $('dashboardFunnel').innerHTML = funnel.map(([label, count]) => `<div class="funnel-step"><span>${label}</span><strong>${count}</strong></div>`).join('');
+  const followups = jobs.filter(j => j.pipeline?.followUpAt && ['Applied', 'Follow-up Due', 'Interview'].includes(j.pipeline.stage))
+    .sort((a, b) => a.pipeline.followUpAt.localeCompare(b.pipeline.followUpAt)).slice(0, 6);
+  $('upcomingFollowups').innerHTML = followups.length ? followups.map(j => `
+    <div class="pipeline-item"><div class="pipeline-info"><strong>${escapeHtml(j.parsed?.title || 'Untitled job')}</strong>
+    <span>${escapeHtml(j.parsed?.company || 'Company not specified')} · ${escapeHtml(j.pipeline.followUpAt)}${j.pipeline.followUpAt <= today ? ' · Due' : ''}</span></div>
+    <button class="btn-secondary" data-open-pipeline="${escapeHtml(j.id)}">Review</button></div>`).join('') : '<div class="empty-state">No follow-ups scheduled. Add one in the pipeline after recording an application.</div>';
 
   const topMatch = jobs.length
-    ? Math.round(jobs.reduce((acc, j) => acc + (j.ranking?.[0]?.score || 0), 0) / jobs.length)
+    ? Math.max(...jobs.map(j => j.ranking?.[0]?.score || 0))
     : 0;
   $('stat-top-match').textContent = `${topMatch}%`;
 
@@ -332,6 +409,11 @@ function renderDashboardStats() {
 
   // Recent Activity (Scheduled & Sent)
   const activityContainer = $('recentActivity');
+  if (resourceState.scheduled !== 'ready' || resourceState.applications !== 'ready') {
+    if (resourceState.scheduled === 'error' || resourceState.applications === 'error') sectionError('recentActivity', 'Recent activity could not be loaded.');
+    else activityContainer.textContent = 'Loading recent activity…';
+    return;
+  }
   const activityItems = [];
 
   scheduledJobs.forEach(s => {
@@ -383,6 +465,69 @@ function renderDashboardStats() {
     }).join('');
   }
 }
+
+function renderPipeline() {
+  const container = $('pipelineList');
+  if (!container || resourceState.jobs !== 'ready') return;
+  const filter = $('pipelineFilter')?.value || 'all';
+  const stages = ['Discovered', 'Shortlisted', 'Ready to Apply', 'Applied', 'Follow-up Due', 'Interview', 'Offer', 'Rejected', 'Withdrawn'];
+  if ($('pipelineFilter') && $('pipelineFilter').options.length === 1) {
+    stages.forEach(stage => $('pipelineFilter').add(new Option(stage, stage)));
+  }
+  const filtered = jobs.filter(j => (j.status !== 'Not relevant' || j.pipeline?.revision > 0) && (filter === 'all' || j.pipeline?.stage === filter));
+  if (!filtered.length) { container.innerHTML = '<div class="empty-state">No applications in this view. Add a job or change the status filter.</div>'; return; }
+  container.innerHTML = filtered.map(j => {
+    const p = j.pipeline || {};
+    const allowed = j.pipelineAllowedStages || [p.stage || 'Discovered'];
+    const timeline = (p.timeline || []).slice().reverse().map(e => `<li>${escapeHtml(e.at ? new Date(e.at).toLocaleString() : 'Date unknown')} · ${escapeHtml(e.type === 'stage_changed' ? `${e.from} → ${e.to}` : 'Details updated')}</li>`).join('');
+    return `<article class="pipeline-card" data-pipeline-card="${escapeHtml(j.id)}">
+      <div class="section-head"><div><h3>${escapeHtml(j.parsed?.title || 'Untitled job')}</h3><p>${escapeHtml(j.parsed?.company || 'Company not specified')} · ${escapeHtml(p.stage || 'Discovered')}</p></div></div>
+      <form class="pipeline-form" data-pipeline-id="${escapeHtml(j.id)}" data-revision="${p.revision || 0}">
+        <label>Application status<select name="stage">${allowed.map(s => `<option value="${escapeHtml(s)}" ${s === p.stage ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select></label>
+        <label>Applied date<input type="date" name="appliedAt" value="${escapeHtml(p.appliedAt)}"></label>
+        <label>Follow-up date<input type="date" name="followUpAt" value="${escapeHtml(p.followUpAt)}"></label>
+        <label>Default follow-up (business days)<input type="number" name="followUpBusinessDays" min="1" max="30" value="${p.followUpBusinessDays || 4}"></label>
+        <label>Recruiter name<input name="recruiterName" value="${escapeHtml(p.recruiterName)}"></label>
+        <label>Recruiter email<input type="email" name="recruiterEmail" value="${escapeHtml(p.recruiterEmail)}"></label>
+        <label>Recruiter response<textarea name="recruiterResponse">${escapeHtml(p.recruiterResponse)}</textarea></label>
+        <label>Notes<textarea name="notes">${escapeHtml(p.notes)}</textarea></label>
+        <button class="btn-primary" type="submit">Save pipeline details</button>
+      </form>
+      <details><summary>Application timeline</summary>${timeline ? `<ol>${timeline}</ol>` : '<p>No changes recorded yet.</p>'}</details>
+    </article>`;
+  }).join('');
+}
+
+window.openPipeline = id => {
+  if ($('pipelineFilter')) $('pipelineFilter').value = 'all';
+  switchTab('pipeline');
+  renderPipeline();
+  [...document.querySelectorAll('[data-pipeline-card]')].find(el => el.dataset.pipelineCard === id)?.scrollIntoView({ block: 'start' });
+};
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-open-pipeline]');
+  if (button) openPipeline(button.dataset.openPipeline);
+});
+$('pipelineFilter')?.addEventListener('change', renderPipeline);
+$('pipelineList')?.addEventListener('submit', async event => {
+  const form = event.target.closest('.pipeline-form');
+  if (!form) return;
+  event.preventDefault();
+  const button = form.querySelector('button[type="submit"]');
+  const values = Object.fromEntries(new FormData(form));
+  values.revision = Number(form.dataset.revision);
+  values.followUpBusinessDays = Number(values.followUpBusinessDays);
+  const original = jobs.find(j => j.id === form.dataset.pipelineId)?.pipeline;
+  if (!values.appliedAt && !original?.appliedAt) delete values.appliedAt;
+  if (!values.followUpAt && !original?.followUpAt) delete values.followUpAt;
+  button.disabled = true;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(form.dataset.pipelineId)}/pipeline`, { method: 'PATCH', body: JSON.stringify(values) });
+    await refresh();
+    showToast('Pipeline details saved.', 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+  finally { button.disabled = false; }
+});
 
 function formatScheduleToastDate(date) {
   const d = date.getDate();
@@ -521,6 +666,8 @@ function renderJobFeed() {
               ${recommendation === 'Apply' ? '✓ Apply' : '✗ Do not apply'} · ${score}%
             </span>
             ${validationScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">Job validation: ${validationScore}%</div>` : ''}
+            ${j.recommendedProfileId ? `<div>Recommended CV: ${escapeHtml(j.ranking?.find(r => r.id === j.recommendedProfileId)?.name || j.recommendedProfileId)}</div>` : ''}
+            ${j.rankingRefreshPending ? '<div>Ranking update pending. Refresh to retry.</div>' : ''}
             ${selected.legacyScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">(Legacy Keyword: ${selected.legacyScore}%)</div>` : ''}
           </div>
         </div>
@@ -559,6 +706,7 @@ function renderJobFeed() {
             </button>
             <button class="btn-secondary" onclick="openEditModal('${j.id}')" title="Edit extracted job fields">✏️ Edit</button>
             <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
+            <button class="btn-secondary" data-open-pipeline="${escapeHtml(j.id)}">Track application</button>
             ${j.status !== 'Not relevant' ? `<button class="btn-muted" onclick="updateJobStatus('${j.id}', 'Not relevant')" title="Exclude from active pipeline">🚫 Not Relevant</button>` : `<button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Needs review')">Restore</button>`}
             ${!isSent ? `<button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>` : `<span class="locked-sent-tag">🔒 Sent (Protected)</span>`}
             ${jobLinkHtml}
@@ -690,15 +838,69 @@ function renderSettingsView(health) {
     tgInfo.style.color = '#64748b';
   }
 
-  // Render CV Profiles
+  renderProfiles();
+}
+
+function renderProfiles() {
   const profilesContainer = $('profilesListContainer');
-  profilesContainer.innerHTML = profilesList.map(p => `
+  if (!profilesContainer) return;
+  profilesContainer.innerHTML = profilesList.map(p => {
+    const d = p.details || {};
+    return `
     <div class="profile-preview-card">
       <strong>${escapeHtml(p.name)}</strong>
       <span>Attached PDF: <code>${escapeHtml(p.displayName || p.name + '.pdf')}</code></span>
-    </div>
-  `).join('');
+      <p>${d.verifiedAt ? `Details verified ${escapeHtml(new Date(d.verifiedAt).toLocaleDateString())}` : 'Candidate details need verification'}</p>
+      <button class="btn-secondary" type="button" data-review-pdf="${escapeHtml(p.id)}">Review PDF text</button>
+      <div data-pdf-review-result="${escapeHtml(p.id)}" aria-live="polite"></div>
+      <details><summary>Edit verified CV details</summary>
+        <form class="profile-form" data-profile-id="${escapeHtml(p.id)}">
+          <label>Candidate name<input name="name" value="${escapeHtml(d.name)}"></label>
+          <label>Phone<input name="phone" value="${escapeHtml(d.phone)}"></label>
+          <label>Email<input type="email" name="email" value="${escapeHtml(d.email)}"></label>
+          <label>LinkedIn URL<input type="url" name="linkedin" value="${escapeHtml(d.linkedin)}"></label>
+          <label>Skills from this CV, separated by commas<input name="skills" value="${escapeHtml((d.skills || []).join(', '))}"></label>
+          <label>Relevant project experience<textarea name="projectExperience">${escapeHtml(d.projectExperience)}</textarea></label>
+          <label class="checkbox-label"><input type="checkbox" name="verified" ${d.verifiedAt ? 'checked' : ''}> I verified these details against this CV</label>
+          <button class="btn-primary" type="submit">Save CV details</button>
+        </form>
+      </details>
+    </div>`;
+  }).join('');
 }
+
+$('profilesListContainer')?.addEventListener('click', async event => {
+  const button = event.target.closest('[data-review-pdf]');
+  if (!button) return;
+  const result = button.parentElement.querySelector('[data-pdf-review-result]');
+  button.disabled = true;
+  result.textContent = 'Reading PDF…';
+  try {
+    const review = await api(`/api/profiles/${encodeURIComponent(button.dataset.reviewPdf)}/review-pdf`);
+    const sections = [['Possible skills', review.skills], ['Experience excerpts', review.experienceLines],
+      ['Project excerpts', review.projectLines], ['Email addresses', review.emails], ['Phone numbers', review.phones], ['Review notes', review.warnings]];
+    result.innerHTML = sections.map(([label, values]) => `<p><strong>${escapeHtml(label)}</strong> ${escapeHtml((values || []).join(' · ') || 'None found')}</p>`).join('');
+  } catch (err) { result.textContent = err.message; }
+  finally { button.disabled = false; }
+});
+
+$('profilesListContainer')?.addEventListener('submit', async event => {
+  const form = event.target.closest('.profile-form');
+  if (!form) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  const body = Object.fromEntries(data);
+  body.skills = String(body.skills || '').split(',').map(s => s.trim()).filter(Boolean);
+  body.verified = data.has('verified');
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const saved = await api(`/api/profiles/${encodeURIComponent(form.dataset.profileId)}`, { method: 'PUT', body: JSON.stringify(body) });
+    await refresh();
+    showToast(saved.recalculation?.pending ? 'CV details saved. Some rankings will be retried on refresh.' : 'CV details and rankings updated.', saved.recalculation?.pending ? 'error' : 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+  finally { button.disabled = false; }
+});
 
 // VALIDATION & PREVIEW HANDLERS
 let currentValidationResult = null;
@@ -866,6 +1068,7 @@ $('sortFilter')?.addEventListener('change', renderJobFeed);
 $('refreshBtn')?.addEventListener('click', refresh);
 
 // EMAIL MODAL LOGIC
+let draftGeneration = 0;
 window.openEmailModal = async id => {
   const j = jobs.find(x => x.id === id);
   if (!j) return;
@@ -875,12 +1078,13 @@ window.openEmailModal = async id => {
   $('modalJobSubtitle').textContent = `${p.title || 'Position'} @ ${p.company || 'Company'} · Source: ${j.source}`;
 
   $('profileSelect').innerHTML = profilesList.map(pr => `
-    <option value="${pr.id}" ${pr.id === j.selectedProfileId ? 'selected' : ''}>${escapeHtml(pr.name)}</option>
+    <option value="${pr.id}" ${pr.id === j.selectedProfileId ? 'selected' : ''}>${escapeHtml(pr.name)}${pr.id === j.recommendedProfileId ? ' · Recommended' : ''}</option>
   `).join('');
 
   $('toEmail').value = j.recipient || p.email || '';
   $('emailSubject').value = j.emailDraft?.subject || '';
   $('emailBody').value = j.emailDraft?.body || '';
+  $('coverLetter').value = j.emailDraft?.coverLetter || '';
 
   setAttachmentLabel();
   $('modalError').classList.add('hidden');
@@ -896,6 +1100,7 @@ window.openEmailModal = async id => {
   }
 
   activateDialog('modal', '#toEmail');
+  if (!j.emailDraft?.coverLetter) await generateDraft(id, $('profileSelect').value);
 };
 
 function setAttachmentLabel() {
@@ -904,23 +1109,49 @@ function setAttachmentLabel() {
   $('attachmentName').textContent = match?.displayName || 'Resume PDF';
 }
 
-// DYNAMIC ROLE-SPECIFIC EMAIL GENERATOR ON PROFILE CHANGE
-$('profileSelect').addEventListener('change', async () => {
-  setAttachmentLabel();
-  const j = jobs.find(x => x.id === currentJobId);
-  if (!j) return;
-
-  const targetId = $('profileSelect').value;
+async function generateDraft(jobId, targetId) {
+  const generation = ++draftGeneration;
+  const fields = ['emailSubject', 'emailBody', 'coverLetter', 'actionBtn', 'saveDraftBtn'];
+  fields.forEach(id => { $(id).disabled = true; });
   try {
-    const res = await api(`/api/jobs/${currentJobId}/generate-email`, {
+    const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/generate-email`, {
       method: 'POST',
       body: JSON.stringify({ profileId: targetId })
     });
-    if (res.subject) $('emailSubject').value = res.subject;
-    if (res.body) $('emailBody').value = res.body;
+    if (generation !== draftGeneration || currentJobId !== jobId) return;
+    $('emailSubject').value = res.subject || '';
+    $('emailBody').value = res.body || '';
+    $('coverLetter').value = res.coverLetter || '';
   } catch (err) {
-    console.error('Role email generation error:', err);
+    if (generation === draftGeneration) {
+      $('emailSubject').value = '';
+      $('emailBody').value = '';
+      $('coverLetter').value = '';
+      showToast(`Could not generate draft. ${err.message}`, 'error');
+    }
+  } finally {
+    if (generation === draftGeneration) fields.forEach(id => { $(id).disabled = false; });
   }
+}
+
+$('profileSelect').addEventListener('change', async () => {
+  setAttachmentLabel();
+  if (currentJobId) await generateDraft(currentJobId, $('profileSelect').value);
+});
+
+$('saveDraftBtn').addEventListener('click', async () => {
+  if (!currentJobId) return;
+  $('saveDraftBtn').disabled = true;
+  try {
+    const saved = await api(`/api/jobs/${encodeURIComponent(currentJobId)}/email`, { method: 'POST', body: JSON.stringify({
+      profileId: $('profileSelect').value, to: $('toEmail').value.trim(), subject: $('emailSubject').value,
+      body: $('emailBody').value, coverLetter: $('coverLetter').value
+    }) });
+    const index = jobs.findIndex(j => j.id === currentJobId);
+    if (index >= 0) jobs[index] = { ...jobs[index], ...saved };
+    showToast('Application draft saved.', 'success');
+  } catch (err) { showToast(err.message, 'error'); }
+  finally { $('saveDraftBtn').disabled = false; }
 });
 
 // Scheduling Mode Toggle

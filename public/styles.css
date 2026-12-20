@@ -1995,4 +1995,26 @@ textarea:focus-visible, [tabindex="-1"]:focus-visible {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
+.dashboard-insights { margin-bottom: 18px; }
+.funnel-grid, .pipeline-cards, .pipeline-form { display: grid; gap: 12px; }
+.funnel-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.funnel-step, .pipeline-card { border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface-subtle); }
+.funnel-step { padding: 12px; display: grid; gap: 4px; }
+.funnel-step span, .pipeline-form label, .pipeline-filter { color: var(--text-muted); font-size: 13px; }
+.funnel-step strong { font-size: 22px; }
+.pipeline-filter { display: flex; align-items: center; gap: 10px; margin: 16px 0; }
+.pipeline-card { padding: 18px; min-width: 0; }
+.pipeline-form { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0; }
+.pipeline-form label { display: grid; gap: 5px; min-width: 0; }
+.pipeline-form input, .pipeline-form select, .pipeline-form textarea { width: 100%; min-width: 0; }
+.pipeline-form textarea { min-height: 70px; }
+.pipeline-card details { margin-top: 12px; }
+.pipeline-card summary { cursor: pointer; }
+.is-loading { opacity: .65; }
+.is-loading:empty { min-height: 48px; border-radius: var(--radius-md); background: var(--bg-surface-subtle); }
+@media (max-width: 680px) {
+  .funnel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pipeline-form { grid-template-columns: minmax(0, 1fr); }
+}
+
 

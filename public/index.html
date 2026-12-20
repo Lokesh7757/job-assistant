@@ -34,11 +34,13 @@
             <span class="tab-icon">📊</span>
             <span class="tab-text">Dashboard</span>
           </button>
+          <button class="nav-tab" type="button" onclick="openDiscover()"><span class="tab-icon">🔎</span><span class="tab-text">Discover Jobs</span></button>
           <button class="nav-tab" data-tab="feed" aria-controls="view-feed">
             <span class="tab-icon">📋</span>
             <span class="tab-text">Job Feed</span>
             <span class="counter-badge" id="badge-jobs">0</span>
           </button>
+          <button class="nav-tab" data-tab="pipeline" aria-controls="view-pipeline"><span class="tab-icon">🗂️</span><span class="tab-text">Job Pipeline</span></button>
           <button class="nav-tab" data-tab="scheduled" aria-controls="view-scheduled">
             <span class="tab-icon">⏰</span>
             <span class="tab-text">Scheduled</span>
@@ -46,13 +48,14 @@
           </button>
           <button class="nav-tab" data-tab="applications" aria-controls="view-applications">
             <span class="tab-icon">📬</span>
-            <span class="tab-text">Sent History</span>
+            <span class="tab-text">Application History</span>
             <span class="counter-badge" id="badge-apps">0</span>
           </button>
         </nav>
 
         <div class="nav-section-title" style="margin-top:10px;">MANAGEMENT</div>
         <nav class="sidebar-nav" aria-label="Management">
+          <button class="nav-tab" type="button" onclick="openProfiles()"><span class="tab-icon">📄</span><span class="tab-text">CV Profiles</span></button>
           <button class="nav-tab" data-tab="settings" aria-controls="view-settings">
             <span class="tab-icon">⚙️</span>
             <span class="tab-text">Settings & CVs</span>
@@ -118,11 +121,11 @@
 
         <div class="stat-card highlight-emerald">
           <div class="stat-header">
-            <span class="stat-label">Applications Sent</span>
+            <span class="stat-label">Applications</span>
             <span class="stat-icon">🚀</span>
           </div>
           <div class="stat-value" id="stat-sent-apps">0</div>
-          <div class="stat-sub">Accepted by the email provider</div>
+          <div class="stat-sub">Confirmed in the pipeline</div>
         </div>
 
         <div class="stat-card highlight-indigo">
@@ -140,8 +143,21 @@
             <span class="stat-icon">🎯</span>
           </div>
           <div class="stat-value" id="stat-top-match">0%</div>
-          <div class="stat-sub">Average alignment score</div>
+          <div class="stat-sub">Highest profile score</div>
         </div>
+        <div class="stat-card"><div class="stat-label">Suitable Jobs</div><div class="stat-value" id="stat-suitable">0</div><div class="stat-sub">Eligible recommendations</div></div>
+        <div class="stat-card"><div class="stat-label">Shortlisted</div><div class="stat-value" id="stat-shortlisted">0</div><div class="stat-sub">Current shortlist</div></div>
+        <div class="stat-card"><div class="stat-label">Interviews</div><div class="stat-value" id="stat-interviews">0</div><div class="stat-sub">Recorded in pipeline</div></div>
+        <div class="stat-card"><div class="stat-label">Offers</div><div class="stat-value" id="stat-offers">0</div><div class="stat-sub">Recorded in pipeline</div></div>
+      </div>
+
+      <div class="panel dashboard-insights">
+        <div class="section-head"><div><h3>Daily search summary</h3><p id="dailySummary">Loading summary…</p></div><button class="btn-text" onclick="switchTab('pipeline')">Open pipeline ↗</button></div>
+        <div id="dashboardFunnel" class="funnel-grid" aria-live="polite"></div>
+      </div>
+      <div class="panel dashboard-insights">
+        <div class="section-head"><h3>Upcoming follow-ups</h3><button class="btn-text" onclick="switchTab('pipeline')">Manage follow-ups ↗</button></div>
+        <div id="upcomingFollowups" aria-live="polite">Loading follow-ups…</div>
       </div>
 
       <!-- Quick Add Job Card -->
@@ -254,6 +270,14 @@
       </div>
     </section>
 
+    <section id="view-pipeline" class="tab-view">
+      <div class="panel">
+        <div class="section-head"><div><h2>Job Pipeline</h2><p>Track application progress, notes and follow-ups separately from email delivery.</p></div></div>
+        <label class="pipeline-filter">Status <select id="pipelineFilter"><option value="all">All statuses</option></select></label>
+        <div id="pipelineList" class="pipeline-cards" aria-live="polite" aria-busy="true">Loading pipeline…</div>
+      </div>
+    </section>
+
     <!-- VIEW 2: JOB FEED -->
     <section id="view-feed" class="tab-view">
       <div class="panel toolbar-panel">
@@ -358,10 +382,6 @@
           <!-- Populated dynamically -->
         </div>
 
-        <div class="instructions-box">
-          <h4>💡 Scheduling Best Practice</h4>
-          <p>Recruiters typically review inboxes first thing in the morning between <strong>9:00 AM and 10:30 AM</strong> on weekdays. If you find a job late at night, use the <strong>"Schedule for Tomorrow 9:30 AM"</strong> button so your application sits at the top of their inbox when they arrive at work.</p>
-        </div>
       </div>
     </section>
   </main>
@@ -398,9 +418,14 @@
         </label>
 
         <label>
-          <span>Email Cover Letter Body</span>
+          <span>Application email</span>
           <textarea id="emailBody" rows="8"></textarea>
         </label>
+        <label>
+          <span>Cover letter draft</span>
+          <textarea id="coverLetter" rows="6"></textarea>
+        </label>
+        <p class="setting-desc">Review and edit both drafts. The cover letter is saved separately from the email.</p>
 
         <div class="attachment-pill">
           <span>📎 Attached:</span> <strong id="attachmentName">Selected CV PDF</strong>
@@ -437,6 +462,7 @@
 
       <div class="modal-footer">
         <button class="btn-secondary" id="cancelSend">Cancel</button>
+        <button class="btn-secondary" id="saveDraftBtn" type="button">Save draft</button>
         <button class="btn-primary" id="actionBtn">
           <span id="actionBtnText">Send Email with Gmail</span>
         </button>

@@ -1,5 +1,6 @@
 const assert = require('assert');
 const crypto = require('crypto');
+require('./testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
 const app = require('./server');
 const { db, initDatabase } = require('./db');

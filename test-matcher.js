@@ -2,6 +2,8 @@
 // Tests all 10 critical scenarios requested by user
 
 const assert = require('assert');
+require('./testStore').isolateTestStore();
+process.env.MONGODB_URI = '';
 const {
   CANONICAL_SKILLS,
   PROFILES,
@@ -12,19 +14,10 @@ const {
   scoreProfilesAdvanced
 } = require('./matchingEngine');
 
-let passedTests = 0;
-let totalTests = 0;
+const registeredTests = [];
 
 function test(name, fn) {
-  totalTests++;
-  try {
-    fn();
-    console.log(`  ✅ PASS: ${name}`);
-    passedTests++;
-  } catch (err) {
-    console.error(`  ❌ FAIL: ${name}`);
-    console.error(`     ${err.message}`);
-  }
+  registeredTests.push([name, fn]);
 }
 
 console.log('====================================================');
@@ -186,18 +179,19 @@ test('13. Role-specific email templates customize text per profile persona', () 
     id: 'nodejs',
     breakdown: { requiredSkills: { matched: ['Node.js', 'Express'] } }
   };
-  const nodeEmail = buildRoleSpecificEmail(job, mockRanking, { name: 'Lokesh Khankari' });
-  assert.ok(nodeEmail.body.includes('Node.js, Express.js, MongoDB'), 'Node email should highlight backend stack');
+  const nodeEmail = buildRoleSpecificEmail(job, mockRanking, { name: 'Candidate', verifiedAt: '2026-01-01', skills: ['Node.js', 'Express', 'MongoDB'] });
+  assert.ok(nodeEmail.body.includes('Node.js, Express'), 'Node email should highlight verified matching skills');
+  assert.ok(!nodeEmail.body.includes('MongoDB'), 'Unmatched skills should not be claimed');
   assert.ok(nodeEmail.body.includes('TechCorp'), 'Should mention company name');
   assert.ok(nodeEmail.subject.includes('Node.js Developer'), 'Should mention job title in subject');
 
   // React profile
-  const reactEmail = buildRoleSpecificEmail(job, { id: 'react', breakdown: { requiredSkills: { matched: ['React'] } } }, { name: 'Lokesh Khankari' });
-  assert.ok(reactEmail.body.includes('React.js, Next.js, Redux'), 'React email should highlight React stack');
+  const reactEmail = buildRoleSpecificEmail(job, { id: 'react', breakdown: { requiredSkills: { matched: ['React'] } } }, { verifiedAt: '2026-01-01', skills: ['React.js'] });
+  assert.ok(reactEmail.body.includes('React.js'), 'React email should highlight verified React skills');
 
   // Angular profile
-  const angularEmail = buildRoleSpecificEmail(job, { id: 'angular', breakdown: { requiredSkills: { matched: ['Angular'] } } }, { name: 'Lokesh Khankari' });
-  assert.ok(angularEmail.body.includes('Angular, TypeScript, RxJS'), 'Angular email should highlight Angular stack');
+  const angularEmail = buildRoleSpecificEmail(job, { id: 'angular', breakdown: { requiredSkills: { matched: ['Angular'] } } }, { verifiedAt: '2026-01-01', skills: ['Angular'] });
+  assert.ok(angularEmail.body.includes('Angular'), 'Angular email should highlight verified Angular skills');
 });
 
 // TEST 14: React Native Developer -> Must NOT match React Web, capped score <= 30%
@@ -263,12 +257,12 @@ test('18. Authentic Email body uses verified job data template', () => {
     id: 'nodejs',
     breakdown: { requiredSkills: { matched: ['Node.js', 'Express', 'MongoDB'] } }
   };
-  const email = buildRoleSpecificEmail(job, rankingProfile, { name: 'Lokesh Khankari' });
-  assert.strictEqual(email.subject, 'Application for Node.js Developer – Lokesh Khankari');
+  const email = buildRoleSpecificEmail(job, rankingProfile, { name: 'Candidate', verifiedAt: '2026-01-01', skills: ['Node.js', 'Express', 'MongoDB'] });
+  assert.strictEqual(email.subject, 'Application for Node.js Developer – Candidate');
   assert.ok(email.body.includes('Dear Hiring Team,'));
   assert.ok(email.body.includes('Node.js Developer position at MargERP'));
-  assert.ok(email.body.includes('Node.js, Express.js, MongoDB'));
-  assert.ok(email.body.includes('Best regards,\nLokesh Khankari'));
+  assert.ok(email.body.includes('Node.js, Express, MongoDB'));
+  assert.ok(email.body.includes('Best regards,\nCandidate'));
 });
 
 // TEST 19: Sent applications cannot be deleted (Enforced in db.deleteJob)
@@ -673,12 +667,13 @@ test('41. Accepted attempt recovered after worker crash is processed without res
   assert.ok(!(await db.getDueScheduledEvents()).some(e => e.eventId === eventId));
 });
 
-console.log('\n====================================================');
-console.log(`📊 TEST RESULTS: ${passedTests}/${totalTests} PASSED`);
-console.log('====================================================\n');
-
-if (passedTests === totalTests) {
-  process.exit(0);
-} else {
-  process.exit(1);
+async function runTests() {
+  let passed = 0;
+  for (const [name, run] of registeredTests) {
+    try { await run(); passed++; console.log(`  ✅ PASS: ${name}`); }
+    catch (err) { console.error(`  ❌ FAIL: ${name}`); console.error(`     ${err.message}`); }
+  }
+  console.log(`\n📊 TEST RESULTS: ${passed}/${registeredTests.length} PASSED\n`);
+  if (passed !== registeredTests.length) process.exitCode = 1;
 }
+runTests().catch(err => { console.error(err); process.exitCode = 1; });

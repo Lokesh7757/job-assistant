@@ -6,7 +6,8 @@ const path = require('path');
 const { resolveDuplicateFingerprints } = require('./migrations/resolve-duplicate-fingerprints');
 
 const ROOT = __dirname;
-const DATA_FILE = path.resolve(ROOT, 'data.json');
+const DATA_FILE = process.env.NODE_ENV === 'test' && process.env.JOBFLOW_TEST_DATA_FILE
+  ? path.resolve(process.env.JOBFLOW_TEST_DATA_FILE) : path.resolve(ROOT, 'data.json');
 
 let isMongoConnected = false;
 let isDbInitialized = false;
@@ -49,21 +50,18 @@ const JobSchema = new mongoose.Schema({
     preferredSkills: [String],
     raw: String
   },
-  ranking: [{
-    id: String,
-    name: String,
-    resumeFile: String,
-    displayName: String,
-    score: Number,
-    matched: [String]
-  }],
+  ranking: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  rankingInputKey: String,
+  recommendedProfileId: String,
   selectedProfileId: String,
   selectedResumeFile: String,
   recipient: String,
   emailDraft: {
     subject: String,
-    body: String
+    body: String,
+    coverLetter: String
   },
+  pipeline: { type: mongoose.Schema.Types.Mixed, default: undefined },
   status: {
     type: String,
     enum: [
@@ -166,6 +164,17 @@ const SystemHealthSchema = new mongoose.Schema({
   details: { type: String, default: '' }
 }, { timestamps: true, autoIndex: false });
 
+const CandidateProfileSchema = new mongoose.Schema({
+  profileId: { type: String, required: true, unique: true, index: true },
+  name: String,
+  phone: String,
+  email: String,
+  linkedin: String,
+  skills: [String],
+  projectExperience: String,
+  verifiedAt: Date
+}, { timestamps: true, autoIndex: false });
+
 const MigrationSchema = new mongoose.Schema({
   version: { type: String, required: true, unique: true, index: true },
   name: { type: String, required: true },
@@ -180,6 +189,7 @@ const EmailAttempt = mongoose.model('EmailAttempt', EmailAttemptSchema);
 const ScheduledEvent = mongoose.model('ScheduledEvent', ScheduledEventSchema);
 const ActivityLog = mongoose.model('ActivityLog', ActivityLogSchema);
 const SystemHealth = mongoose.model('SystemHealth', SystemHealthSchema);
+const CandidateProfile = mongoose.model('CandidateProfile', CandidateProfileSchema);
 const Migration = mongoose.model('Migration', MigrationSchema);
 
 // ── Local JSON File Helpers (Fallback for Development/Test Only) ──────────────
@@ -363,7 +373,7 @@ async function runMigrations(options = {}) {
 }
 
 async function verifyAllModelIndexes() {
-  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, Migration].map(model => model.createIndexes()));
+  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, CandidateProfile, Migration].map(model => model.createIndexes()));
 
   const jobIndexes = await Job.collection.indexes();
   const fpIdx = jobIndexes.find(i => i.key && i.key.fingerprint === 1);
@@ -565,6 +575,8 @@ const db = {
 
   async saveJob(jobData) {
     const cleanData = { ...jobData, jobId: jobData.id || jobData.jobId };
+    // Pipeline changes use their own revision checked update.
+    delete cleanData.pipeline;
     if (!cleanData.fingerprint || String(cleanData.fingerprint).replace(/\|/g, '').trim().length <= 5) {
       delete cleanData.fingerprint;
     }
@@ -585,7 +597,40 @@ const db = {
       local.jobs.unshift(cleanData);
     }
     writeLocalData(local);
-    return withISTFields(cleanData);
+    return withISTFields(idx >= 0 ? local.jobs[idx] : cleanData);
+  },
+
+  async updateJobPipeline(id, pipeline, revision) {
+    if (isMongoConnected) {
+      const revisionFilter = revision === 0
+        ? { $or: [{ 'pipeline.revision': 0 }, { 'pipeline.revision': { $exists: false } }] }
+        : { 'pipeline.revision': revision };
+      const doc = await Job.findOneAndUpdate({ jobId: id, ...revisionFilter }, { $set: { pipeline } }, { new: true }).lean();
+      return doc ? withISTFields({ ...doc, id: doc.jobId }) : null;
+    }
+    const local = readLocalData();
+    const job = local.jobs.find(j => j.id === id || j.jobId === id);
+    if (!job || (job.pipeline?.revision || 0) !== revision) return null;
+    job.pipeline = pipeline;
+    writeLocalData(local);
+    return withISTFields(job);
+  },
+
+  async updateJobRankingIfCurrent(snapshot, ranking, rankingInputKey) {
+    const recommendedProfileId = ranking[0]?.id || '';
+    if (isMongoConnected) {
+      const filter = { jobId: snapshot.id, parsed: snapshot.parsed ?? null, rankingInputKey: snapshot.rankingInputKey ?? null,
+        updatedAt: snapshot.updatedAt ?? { $exists: false } };
+      const result = await Job.collection.updateOne(filter, { $set: { ranking, rankingInputKey, recommendedProfileId, updatedAt: new Date() } });
+      return result.matchedCount === 1;
+    }
+    const local = readLocalData();
+    const job = local.jobs.find(j => j.id === snapshot.id || j.jobId === snapshot.id);
+    if (!job || JSON.stringify(job.parsed ?? null) !== JSON.stringify(snapshot.parsed ?? null) ||
+        (job.rankingInputKey ?? null) !== (snapshot.rankingInputKey ?? null)) return false;
+    Object.assign(job, { ranking, rankingInputKey, recommendedProfileId });
+    writeLocalData(local);
+    return true;
   },
 
   async insertJobIfFingerprintFree(jobData) {
@@ -630,6 +675,22 @@ const db = {
       return await Application.find().sort({ sentAt: -1 }).lean();
     }
     return readLocalData().applications;
+  },
+
+  async getCandidateProfiles() {
+    if (isMongoConnected) return CandidateProfile.find().lean();
+    return Object.values(readLocalData().candidateProfiles || {});
+  },
+
+  async saveCandidateProfile(profile) {
+    if (isMongoConnected) {
+      return CandidateProfile.findOneAndUpdate({ profileId: profile.profileId }, { $set: profile }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+    }
+    const local = readLocalData();
+    local.candidateProfiles = local.candidateProfiles || {};
+    local.candidateProfiles[profile.profileId] = { ...profile, updatedAt: new Date().toISOString() };
+    writeLocalData(local);
+    return local.candidateProfiles[profile.profileId];
   },
 
   async addApplication(appData) {
@@ -745,10 +806,11 @@ const db = {
 
   async findEmailAttempt(idempotencyKey) {
     if (isMongoConnected) {
-      return await EmailAttempt.findOne({ idempotencyKey }).sort({ startedAt: -1 }).lean();
+      return await EmailAttempt.findOne({ idempotencyKey }).sort({ createdAt: -1, _id: -1 }).lean();
     }
     const local = readLocalData();
-    return (local.emailAttempts || []).filter(a => a.idempotencyKey === idempotencyKey).sort((a,b) => new Date(b.startedAt)-new Date(a.startedAt))[0] || null;
+    return (local.emailAttempts || []).filter(a => a.idempotencyKey === idempotencyKey).reverse()
+      .sort((a,b) => new Date(b.createdAt || b.startedAt)-new Date(a.createdAt || a.startedAt))[0] || null;
   },
 
   async completeEmailAttempt(idempotencyKey, updateData) {
@@ -777,8 +839,8 @@ const db = {
   },
 
   async findLatestAttempt(attemptId) {
-    if (isMongoConnected) return EmailAttempt.findOne({ attemptId }).sort({ createdAt: -1 }).lean();
-    return (readLocalData().emailAttempts || []).filter(a => a.attemptId === attemptId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
+    if (isMongoConnected) return EmailAttempt.findOne({ attemptId }).sort({ createdAt: -1, _id: -1 }).lean();
+    return (readLocalData().emailAttempts || []).filter(a => a.attemptId === attemptId).reverse().sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
   },
 
   async getEmailAttempts(attemptId) {
@@ -787,8 +849,8 @@ const db = {
   },
 
   async findLatestAttemptForEvent(eventId) {
-    if (isMongoConnected) return EmailAttempt.findOne({ eventId }).sort({ createdAt: -1 }).lean();
-    return (readLocalData().emailAttempts || []).filter(a => a.eventId === eventId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
+    if (isMongoConnected) return EmailAttempt.findOne({ eventId }).sort({ createdAt: -1, _id: -1 }).lean();
+    return (readLocalData().emailAttempts || []).filter(a => a.eventId === eventId).reverse().sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
   },
 
   // ── System Health & Scheduler Heartbeats ───────────────────────────────────

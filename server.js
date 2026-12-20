@@ -5,11 +5,15 @@ const crypto = require('crypto');
 const express = require('express');
 const nodemailer = require('nodemailer');
 const { initDatabase, db } = require('./db');
+const { getPipeline, updatePipeline, TRANSITIONS } = require('./applicationPipeline');
+const { refreshSavedRankings } = require('./rankingRefresh');
+const { reviewPdf } = require('./pdfReview');
 let smtpTransportFactory = options => nodemailer.createTransport(options);
 const DEFAULT_MAX_CONFIRMED_RETRIES = 2;
 
 const ROOT = __dirname;
-const RESUMES_DIR = path.resolve(ROOT, 'resumes');
+const RESUMES_DIR = process.env.NODE_ENV === 'test' && process.env.JOBFLOW_TEST_RESUMES_DIR
+  ? path.resolve(process.env.JOBFLOW_TEST_RESUMES_DIR) : path.resolve(ROOT, 'resumes');
 const PORT = Number(process.env.PORT || 3000);
 
 function cleanText(s = '') {
@@ -223,20 +227,13 @@ function parseJob(raw) {
   };
 }
 
-function scoreProfiles(job) {
-  return scoreProfilesAdvanced(job);
+async function scoreProfiles(job) {
+  return scoreProfilesAdvanced(job, undefined, await db.getCandidateProfiles());
 }
 
-function buildEmail(job, profile, userName) {
-  loadEnvironment();
-  const userSettings = {
-    name: userName || cleanText(process.env.USER_FULL_NAME) || 'Lokesh Khankari',
-    phone: cleanText(process.env.USER_PHONE) || '+91 7757022230',
-    email: cleanText(process.env.USER_EMAIL) || 'lokeshrkhankari@gmail.com',
-    location: cleanText(process.env.USER_LOCATION) || 'Pune, Maharashtra',
-    linkedin: cleanText(process.env.USER_LINKEDIN) || 'https://www.linkedin.com/in/lokeshkhankari77/'
-  };
-  return buildRoleSpecificEmail(job, profile, userSettings);
+async function buildEmail(job, profile) {
+  const details = (await db.getCandidateProfiles()).find(p => p.profileId === profile.id) || {};
+  return buildRoleSpecificEmail(job, profile, details);
 }
 
 function makeId() {
@@ -309,10 +306,10 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
     throw err;
   }
 
-  const ranking = scoreProfiles(parsed);
+  const ranking = await scoreProfiles(parsed);
   const chosen = ranking[0];
   const profile = PROFILES.find(p => p.id === chosen.id) || PROFILES[0];
-  const email = buildEmail(parsed, chosen);
+  const email = await buildEmail(parsed, chosen);
 
   // Determine the best LinkedIn URL: sourceUrl passed by caller takes priority
   const isLinkedIn = u => /linkedin\.com/i.test(u);
@@ -481,12 +478,6 @@ async function sendEmailForJob(job, customData = {}) {
       ]
     });
 
-    // SMTP acceptance confirms provider handoff, not inbox delivery.
-    await db.finishEmailAttempt(attemptId, {
-      status: 'accepted_by_provider',
-      providerMessageId: info.messageId || '',
-      providerResponse: info.response || ''
-    });
   } catch (smtpErr) {
     // Record Failure in Attempt Trail
     const confirmed = Boolean(smtpErr.responseCode && Number(smtpErr.responseCode) >= 400 && Number(smtpErr.responseCode) < 600);
@@ -499,10 +490,17 @@ async function sendEmailForJob(job, customData = {}) {
     throw smtpErr;
   }
 
+  // A database failure after SMTP acceptance must never be classified as a rejection.
+  await db.finishEmailAttempt(attemptId, {
+    status: 'accepted_by_provider',
+    providerMessageId: info.messageId || '',
+    providerResponse: info.response || ''
+  });
+
   job.status = 'Email sent';
   job.sentAt = new Date().toISOString();
   job.recipient = rawTo;
-  job.emailDraft = { subject: rawSubject, body: rawBody };
+  job.emailDraft = { ...job.emailDraft, subject: rawSubject, body: rawBody };
   job.messageId = info.messageId;
   job.scheduledAt = null;
   job.failureReason = '';
@@ -562,7 +560,7 @@ async function dispatchDueScheduledJobs(options = {}) {
       const payload = event.payload || {};
       claimedJob.recipient = payload.recipient || claimedJob.recipient;
       claimedJob.selectedProfileId = payload.profileId || claimedJob.selectedProfileId;
-      claimedJob.emailDraft = { subject: payload.subject || claimedJob.emailDraft?.subject, body: payload.body || claimedJob.emailDraft?.body };
+      claimedJob.emailDraft = { ...claimedJob.emailDraft, subject: payload.subject || claimedJob.emailDraft?.subject, body: payload.body || claimedJob.emailDraft?.body };
       claimedJob.status = 'Sending';
       await db.saveJob(claimedJob);
 
@@ -588,8 +586,14 @@ async function dispatchDueScheduledJobs(options = {}) {
         results.errors.push({ id: claimedJob.id, error: sendErr.message });
 
         const attempt = await db.findLatestAttemptForEvent(event.eventId);
-        const ambiguous = attempt?.status === 'ambiguous';
+        const ambiguous = attempt?.status === 'ambiguous' || attempt?.status === 'in_flight';
         const retryable = attempt?.status === 'confirmed_failure' && (event.retryCount || 0) < DEFAULT_MAX_CONFIRMED_RETRIES;
+
+        if (attempt?.status === 'accepted_by_provider') {
+          // Leave the claim for recovery to finish the remaining database updates.
+          await db.logActivity({ entityType: 'job', entityId: claimedJob.id, action: 'dispatch_recovery_needed', details: { eventId: event.eventId }, performedBy: 'scheduler' });
+          continue;
+        }
 
         claimedJob.failureReason = sendErr.message;
         if (ambiguous) {
@@ -662,20 +666,68 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/profiles', (_req, res) => {
-  res.json(PROFILES.map(p => ({
-    id: p.id,
-    name: p.name,
-    displayName: p.displayName
-  })));
+app.get('/api/profiles', async (_req, res) => {
+  try {
+    const details = await db.getCandidateProfiles();
+    res.json(PROFILES.map(p => ({ id: p.id, name: p.name, displayName: p.displayName, details: details.find(d => d.profileId === p.id) || {} })));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get('/api/profiles/:id/review-pdf', async (req, res) => {
+  const profile = PROFILES.find(p => p.id === req.params.id);
+  if (!profile) return res.status(404).json({ error: 'Unknown CV profile.' });
+  try {
+    const file = resolveResumePath(profile);
+    if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'CV PDF not found.' });
+    res.json(await reviewPdf(await fs.promises.readFile(file)));
+  } catch { res.status(422).json({ error: 'The PDF could not be read. Review it manually.' }); }
+});
+
+app.put('/api/profiles/:id', async (req, res) => {
+  if (!PROFILES.some(p => p.id === req.params.id)) return res.status(404).json({ error: 'Unknown CV profile.' });
+  try {
+    const input = req.body || {};
+    const fields = ['name', 'phone', 'email', 'linkedin', 'projectExperience'];
+    if (fields.some(key => input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 5000)) ||
+        !Array.isArray(input.skills) || input.skills.some(s => typeof s !== 'string' || s.length > 80) || input.skills.length > 50) {
+      return res.status(400).json({ error: 'Invalid profile details.' });
+    }
+    const profile = { profileId: req.params.id, ...Object.fromEntries(fields.map(key => [key, cleanText(input[key])])),
+      skills: [...new Set(input.skills.map(cleanText).filter(Boolean))], verifiedAt: input.verified === true ? new Date() : null };
+    const saved = await db.saveCandidateProfile(profile);
+    let recalculation;
+    try { recalculation = await refreshSavedRankings(db); }
+    catch { recalculation = { pending: true }; }
+    res.json({ ...saved, recalculation });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.get('/api/jobs', async (_req, res) => {
   try {
+    const refresh = await refreshSavedRankings(db);
     const jobs = await db.getAllJobs();
-    res.json(jobs);
+    res.json(jobs.map(job => {
+      const pipeline = getPipeline(job);
+      return { ...job, rankingRefreshPending: Boolean(refresh.pending), pipeline, pipelineAllowedStages: [pipeline.stage, ...TRANSITIONS[pipeline.stage]] };
+    }));
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+app.patch('/api/jobs/:id/pipeline', async (req, res) => {
+  try {
+    const job = await db.getJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found.' });
+    const current = getPipeline(job);
+    const pipeline = updatePipeline(job, req.body || {});
+    if (pipeline.revision === current.revision) return res.json({ ...job, pipeline });
+    const saved = await db.updateJobPipeline(job.id, pipeline, current.revision);
+    if (!saved) return res.status(409).json({ error: 'Application changed. Refresh and try again.' });
+    await db.logActivity({ entityType: 'job', entityId: job.id, action: 'pipeline_updated', details: { stage: pipeline.stage, revision: pipeline.revision }, performedBy: 'user' }).catch(err => console.error('Pipeline activity log failed:', err.message));
+    res.json({ ...saved, pipeline });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -704,7 +756,7 @@ app.post('/api/validate', async (req, res) => {
     });
   }
 
-  const ranking = scoreProfiles(parsed);
+  const ranking = await scoreProfiles(parsed);
   // Use LinkedIn URL preferentially for fingerprint
   const isLinkedIn = u => /linkedin\.com/i.test(u);
   const canonicalForFp = isLinkedIn(sourceUrl) ? sourceUrl : (parsed.linkedinUrl || parsed.url || sourceUrl);
@@ -716,7 +768,7 @@ app.post('/api/validate', async (req, res) => {
   }
 
   const bestProfile = ranking[0];
-  const emailDraft = buildEmail(parsed, bestProfile);
+  const emailDraft = await buildEmail(parsed, bestProfile);
 
   res.json({
     isValid: true,
@@ -754,14 +806,15 @@ app.post('/api/jobs/:id/email', async (req, res) => {
     const profile = PROFILES.find(p => p.id === targetProfileId);
     if (!profile) return res.status(400).json({ error: 'Unknown CV profile.' });
 
-    const ranking = (job.ranking || []).find(p => p.id === profile.id) || { matched: [] };
-    const defaultEmail = buildEmail(job.parsed, ranking);
+    const ranking = (job.ranking || []).find(p => p.id === profile.id) || { id: profile.id, matched: [] };
+    const defaultEmail = await buildEmail(job.parsed, ranking);
 
     job.selectedProfileId = profile.id;
     job.selectedResumeFile = profile.resumeFile;
     job.emailDraft = {
       subject: cleanText(req.body.subject) || defaultEmail.subject,
-      body: typeof req.body.body === 'string' ? req.body.body : defaultEmail.body
+      body: typeof req.body.body === 'string' ? req.body.body : defaultEmail.body,
+      coverLetter: typeof req.body.coverLetter === 'string' ? req.body.coverLetter : defaultEmail.coverLetter
     };
     job.recipient = cleanText(req.body.to) || job.recipient || job.parsed?.email || '';
 
@@ -820,6 +873,7 @@ app.post('/api/jobs/:id/schedule', async (req, res) => {
     job.selectedProfileId = profile.id;
     job.selectedResumeFile = profile.resumeFile;
     job.emailDraft = {
+      ...job.emailDraft,
       subject: cleanText(req.body.subject) || job.emailDraft?.subject,
       body: typeof req.body.body === 'string' ? req.body.body : job.emailDraft?.body
     };
@@ -954,14 +1008,14 @@ app.put('/api/jobs/:id', async (req, res) => {
     if (b.status !== undefined) job.status = b.status;
 
     // Re-score based on updated title/skills/experience
-    const newRanking = scoreProfiles(job.parsed);
+    const newRanking = await scoreProfiles(job.parsed);
     job.ranking = newRanking;
 
     // Refresh active profile & email draft with role-specific template
     const chosenProfile = newRanking.find(p => p.id === job.selectedProfileId) || newRanking[0];
     job.selectedProfileId = chosenProfile.id;
     job.selectedResumeFile = chosenProfile.resumeFile;
-    job.emailDraft = buildEmail(job.parsed, chosenProfile);
+    job.emailDraft = await buildEmail(job.parsed, chosenProfile);
 
     // Update fingerprint — use LinkedIn URL as canonical when available
     const canonicalUrl = job.linkedinUrl || job.parsed.url || job.sourceUrl || '';
@@ -1213,14 +1267,15 @@ app.post('/api/jobs/:id/generate-email', async (req, res) => {
       breakdown: { requiredSkills: { matched: [] }, preferredSkills: { matched: [] } }
     };
 
-    const email = buildEmail(job.parsed, rankingProfile);
+    const email = await buildEmail(job.parsed, rankingProfile);
     res.json({
       profileId: profile.id,
       profileName: profile.name,
       resumeFile: profile.resumeFile,
       displayName: profile.displayName,
       subject: email.subject,
-      body: email.body
+      body: email.body,
+      coverLetter: email.coverLetter
     });
   } catch (e) {
     res.status(500).json({ error: e.message });

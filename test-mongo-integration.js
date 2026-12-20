@@ -1,5 +1,6 @@
 const assert = require('assert');
 const crypto = require('crypto');
+require('./testStore').isolateTestStore();
 const { execFileSync } = require('child_process');
 require('dotenv').config();
 
@@ -384,6 +385,43 @@ async function run() {
   await db.recoverExpiredScheduledEvents();
   assert.strictEqual((await db.getJobById(partialJobId)).status, 'Scheduled', 'Recovery must repair job/event mismatch after partial update');
   assert.strictEqual((await db.ScheduledEvent.findOne({ eventId: partialEventId }).lean()).status, 'pending');
+
+  // 13. Provider acceptance followed by a failed persistence write must never resend.
+  const crashJobId = `mongo-crash-${suffix}`;
+  const crashEventId = `mongo-crash-event-${suffix}`;
+  const crashJob = { id: crashJobId, status: 'Sending', recipient: 'hr@example.invalid', selectedProfileId: 'nodejs',
+    parsed: { title: 'Node.js Developer', company: 'Example' }, emailDraft: { subject: 'Application', body: 'Test body' } };
+  await db.saveJob(crashJob);
+  await db.createScheduledEvent({ eventId: crashEventId, jobId: crashJobId, scheduledAt: new Date(), status: 'pending', payload: {} });
+  await db.claimScheduledEvent(crashEventId, 'crashed-worker', -1000);
+  let fakeSends = 0;
+  app.setSmtpTransportForTests({ sendMail: async () => { fakeSends++; return { messageId: 'fixture-accepted', response: '250 accepted' }; } });
+  const finishAttempt = db.finishEmailAttempt;
+  db.finishEmailAttempt = async () => { throw new Error('Simulated database interruption'); };
+  try { await assert.rejects(app.sendEmailForJob(crashJob, { eventId: crashEventId })); }
+  finally { db.finishEmailAttempt = finishAttempt; }
+  await db.recoverExpiredScheduledEvents();
+  assert.strictEqual((await db.findLatestAttemptForEvent(crashEventId)).status, 'ambiguous');
+  assert.strictEqual((await db.getJobById(crashJobId)).status, 'Ambiguous');
+  assert.strictEqual((await db.ScheduledEvent.findOne({ eventId: crashEventId }).lean()).status, 'ambiguous');
+  assert.strictEqual(await db.claimScheduledEvent(crashEventId, 'later-worker'), null);
+  await assert.rejects(app.sendEmailForJob(crashJob, { eventId: crashEventId }));
+  assert.strictEqual(fakeSends, 1);
+  app.resetSmtpTransport();
+
+  // 14. Ranking refresh persists full explanations and preserves the chosen draft.
+  const { refreshSavedRankings } = require('./rankingRefresh');
+  const rankJobId = `mongo-ranking-${suffix}`;
+  await db.saveJob({ id: rankJobId, status: 'Saved', selectedProfileId: 'react', emailDraft: { body: 'Reviewed draft' },
+    parsed: { title: 'Node.js Developer', raw: 'Requirements: Node.js and MongoDB', company: 'Example' } });
+  await db.saveCandidateProfile({ profileId: 'nodejs', verifiedAt: new Date(), skills: ['Node.js', 'MongoDB'] });
+  await Promise.all([refreshSavedRankings(db), refreshSavedRankings(db)]);
+  const ranked = await db.getJobById(rankJobId);
+  assert.strictEqual(ranked.recommendedProfileId, ranked.ranking[0].id);
+  assert.ok(ranked.ranking.find(p => p.id === 'nodejs').breakdown.requiredSkills.matched.includes('MongoDB'));
+  assert.strictEqual(ranked.selectedProfileId, 'react');
+  assert.strictEqual(ranked.emailDraft.body, 'Reviewed draft');
+  assert.strictEqual(await db.updateJobRankingIfCurrent({ ...ranked, rankingInputKey: 'stale' }, ranked.ranking, 'stale'), false);
 
   console.log('✅ All MongoDB reliability integration tests passed.');
 }

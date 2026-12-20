@@ -593,7 +593,7 @@ function checkMandatoryRequirements(job = {}, prefs = DEFAULT_USER_PREFERENCES) 
 // - Location Fit: 10%
 // - Preferred Skills: 5%
 // Total: 100%
-function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
+function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES, profileDetails = []) {
   const prefs = { ...DEFAULT_USER_PREFERENCES, ...userPrefs };
   const rawText = String(job.raw || '');
   const title = String(job.title || '');
@@ -604,15 +604,19 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
   const locFit = calibrateLocationFit(job.location || '', rawText, prefs);
 
   return PROFILES.map(profile => {
+    const details = profileDetails.find(p => p.profileId === profile.id && p.verifiedAt);
+    const coreSkills = details && Array.isArray(details.skills)
+      ? [...new Set(details.skills.flatMap(s => extractCanonicalSkills(s)))]
+      : profile.coreSkills;
     // A. Required Skills Score (45%)
     let matchedRequired = [];
     let missingRequired = [];
 
     if (requiredSkills.length > 0) {
-      matchedRequired = requiredSkills.filter(s => profile.coreSkills.includes(s));
-      missingRequired = requiredSkills.filter(s => !profile.coreSkills.includes(s));
+      matchedRequired = requiredSkills.filter(s => coreSkills.includes(s));
+      missingRequired = requiredSkills.filter(s => !coreSkills.includes(s));
     } else {
-      matchedRequired = allSkills.filter(s => profile.coreSkills.includes(s));
+      matchedRequired = allSkills.filter(s => coreSkills.includes(s));
     }
 
     const reqScore = requiredSkills.length > 0
@@ -623,12 +627,12 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
     let matchedPreferred = [];
     let missingPreferred = [];
     if (preferredSkills.length > 0) {
-      matchedPreferred = preferredSkills.filter(s => profile.coreSkills.includes(s));
-      missingPreferred = preferredSkills.filter(s => !profile.coreSkills.includes(s));
+      matchedPreferred = preferredSkills.filter(s => coreSkills.includes(s));
+      missingPreferred = preferredSkills.filter(s => !coreSkills.includes(s));
     }
     const prefScore = preferredSkills.length > 0
       ? (matchedPreferred.length / preferredSkills.length) * 100
-      : (profile.coreSkills.some(s => allSkills.includes(s)) ? 75 : 50);
+      : (coreSkills.some(s => allSkills.includes(s)) ? 75 : 50);
 
     // C. Role & Technology Match Score (25%)
     let roleScore = 0;
@@ -696,7 +700,7 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
       unmetRequirements.push(...locFit.warnings);
     }
 
-    const isEligible = !roleClassification.isUnsupportedTech && expFit.isEligible;
+    const isEligible = !roleClassification.isUnsupportedTech && !roleClassification.isUnrelated && expFit.isEligible;
 
     // Determine clear recommendation ('Apply' vs 'Do not apply') with explainable Why & Gaps
     let recommendation = 'Apply';
@@ -709,14 +713,17 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES) {
     } else if (!expFit.isEligible) {
       recommendation = 'Do not apply';
       why = expFit.warnings[0] || `Role level mismatch (${expFit.status}, target is ~${prefs.targetExperienceYears} years).`;
+    } else if (!matchedRequired.length && !matchedPreferred.length) {
+      recommendation = 'Do not apply';
+      why = 'No matching skills were identified. Review the job requirements and CV details.';
     } else if (finalScore < 60) {
       recommendation = 'Do not apply';
       why = `Low overall alignment (${finalScore}%): insufficient match with ${profile.name} requirements.`;
     } else {
       recommendation = 'Apply';
-      const matchedList = matchedRequired.length > 0 ? matchedRequired : profile.coreSkills.slice(0, 3);
+      const matchedList = matchedRequired.length > 0 ? matchedRequired : matchedPreferred;
       const matchedPhrase = matchedList.slice(0, 3).join(' and ');
-      why = `Strong ${matchedPhrase} match, suitable experience, and preferred location.`;
+      why = matchedPhrase ? `Matching skills include ${matchedPhrase}. Review the experience and location details below.` : 'The role and experience align with the profile. No matching skills were identified.';
     }
 
     if (missingRequired.length > 0) {
@@ -920,78 +927,27 @@ function validateJobDescription(rawText = '', sourceUrl = '', parsed = {}) {
 
 // 8. Role-Specific Professional Email Templates (Authentic Job Data)
 function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}) {
-  const applicant = userSettings.name || process.env.USER_FULL_NAME || 'Lokesh Khankari';
-  const phone = userSettings.phone || process.env.USER_PHONE || '+91 7757022230';
-  const email = userSettings.email || process.env.USER_EMAIL || 'lokeshrkhankari@gmail.com';
-  const linkedin = userSettings.linkedin || process.env.USER_LINKEDIN || 'https://www.linkedin.com/in/lokeshkhankari77/';
-
-  const roleTitle = job.title ? job.title.trim() : 'Software Developer';
+  const verified = Boolean(userSettings.verifiedAt);
+  const applicant = verified ? String(userSettings.name || '').trim() : '';
+  const roleTitle = job.title?.trim() || '';
+  const position = roleTitle ? `the ${roleTitle} position` : 'the advertised position';
   const companyPhrase = job.company && job.company.trim() ? ` at ${job.company.trim()}` : '';
-  const profileId = rankingProfile.id || job.selectedProfileId || 'fullstack';
-
-  // Extract verified matched skills from the job posting
   const matchedReq = rankingProfile.breakdown?.requiredSkills?.matched || [];
   const matchedPref = rankingProfile.breakdown?.preferredSkills?.matched || [];
-  const allMatched = [...new Set([...matchedReq, ...matchedPref])];
-
-  // Verified core stacks per persona to supplement matched skills authentically
-  const defaultSkillsMap = {
-    fullstack: ['Node.js', 'Express.js', 'MongoDB', 'React.js', 'Angular', 'REST APIs'],
-    nodejs: ['Node.js', 'Express.js', 'MongoDB', 'REST APIs'],
-    react: ['React.js', 'Next.js', 'Redux', 'TypeScript'],
-    angular: ['Angular', 'TypeScript', 'RxJS', 'PrimeNG']
-  };
-
-  const coreList = defaultSkillsMap[profileId] || defaultSkillsMap.fullstack;
-  const normalizedMatched = allMatched.map(s => {
-    if (s === 'Express') return 'Express.js';
-    if (s === 'React') return 'React.js';
-    return s;
-  });
-
-  const selectedSkills = [...new Set([...coreList, ...normalizedMatched])];
-
-  let skillsText = '';
-  if (selectedSkills.length === 1) {
-    skillsText = selectedSkills[0];
-  } else if (selectedSkills.length === 2) {
-    skillsText = `${selectedSkills[0]} and ${selectedSkills[1]}`;
-  } else {
-    skillsText = `${selectedSkills.slice(0, -1).join(', ')}, and ${selectedSkills[selectedSkills.length - 1]}`;
-  }
-
-  const subject = `Application for ${roleTitle} – ${applicant}`;
-
-  let expParagraph = '';
-  switch (profileId) {
-    case 'fullstack':
-      expParagraph = `My experience includes full-stack web development using ${skillsText}. My background in API development, database integration, and AWS deployment aligns with the relevant requirements of this position.`;
-      break;
-    case 'nodejs':
-      expParagraph = `My experience includes backend web development using ${skillsText}. My background in API development, database integration, and cloud deployment aligns with the relevant requirements of this position.`;
-      break;
-    case 'react':
-      expParagraph = `My experience includes frontend web development using ${skillsText}. My background in responsive UI development, component architecture, and REST API integration aligns with the relevant requirements of this position.`;
-      break;
-    case 'angular':
-      expParagraph = `My experience includes frontend web development using ${skillsText}. My background in modular enterprise components, reactive state management, and REST API integration aligns with the relevant requirements of this position.`;
-      break;
-    default:
-      expParagraph = `My experience includes web development using ${skillsText}. My background in API development and database integration aligns with the relevant requirements of this position.`;
-      break;
-  }
-
-  const contactBlock = [
-    `Best regards,`,
-    `${applicant}`,
-    phone,
-    email,
-    linkedin
-  ].filter(Boolean).join('\n');
-
-  const body = `Dear Hiring Team,\n\nI am writing to express my interest in the ${roleTitle} position${companyPhrase}.\n\n${expParagraph}\n\nPlease find my relevant resume attached for your consideration. I would welcome the opportunity to discuss my experience and suitability for this role.\n\n${contactBlock}`;
-
-  return { subject, body };
+  const verifiedSkills = verified && Array.isArray(userSettings.skills) ? userSettings.skills : [];
+  const skillKey = s => (extractCanonicalSkills(String(s))[0] || String(s)).toLowerCase();
+  const matched = new Set([...matchedReq, ...matchedPref].map(skillKey));
+  const skills = [...new Set(verifiedSkills.filter(s => matched.has(skillKey(s))))];
+  const paragraphs = [`I am writing to express my interest in ${position}${companyPhrase}.`];
+  if (skills.length) paragraphs.push(`My experience includes ${skills.join(', ')}, which are relevant to this role.`);
+  if (verified && userSettings.projectExperience) paragraphs.push(`Relevant project experience: ${String(userSettings.projectExperience).trim()}`);
+  paragraphs.push('Please find my resume attached for your consideration. I would welcome the opportunity to discuss my suitability for this role.');
+  const contact = verified ? [applicant, userSettings.phone, userSettings.email, userSettings.linkedin].filter(Boolean) : [];
+  const closing = contact.length ? ['Best regards,', ...contact].join('\n') : '';
+  const subject = `Application for ${roleTitle || 'the advertised role'}${applicant ? ` – ${applicant}` : ''}`;
+  const body = ['Dear Hiring Team,', ...paragraphs, closing].filter(Boolean).join('\n\n');
+  const coverLetter = ['Dear Hiring Team,', ...paragraphs.slice(0, -1), 'I would appreciate the opportunity to discuss how my background fits the role.', closing].filter(Boolean).join('\n\n');
+  return { subject, body, coverLetter };
 }
 
 module.exports = {
