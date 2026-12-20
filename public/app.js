@@ -2,9 +2,10 @@ let jobs = [];
 let scheduledJobs = [];
 let applications = [];
 let profilesList = [];
-let applicantName = 'Applicant';
+let applicantName = 'Workspace User';
 let currentTab = 'dashboard';
-let sendMode = 'now'; // 'now' or 'schedule'
+let activeStageFilter = 'all';
+let sendMode = 'now';
 let currentJobId = null;
 let activeDialogId = null;
 let dialogReturnFocus = null;
@@ -12,6 +13,7 @@ let dialogReturnFocus = null;
 const $ = id => document.getElementById(id);
 const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ── Accessible Dialog Helpers ──
 function activateDialog(id, focusSelector = 'button, input, select, textarea') {
   const dialog = $(id);
   if (!dialog) return;
@@ -29,9 +31,9 @@ function deactivateDialog(id) {
   dialog.classList.add('hidden');
   if (activeDialogId === id) {
     activeDialogId = null;
-    const returnFocus = dialogReturnFocus;
+    const ret = dialogReturnFocus;
     dialogReturnFocus = null;
-    if (returnFocus?.isConnected) returnFocus.focus();
+    if (ret?.isConnected) ret.focus();
   }
 }
 
@@ -41,6 +43,7 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       if (activeDialogId === 'confirmModal') $('confirmCancelBtn')?.click();
       else if (activeDialogId === 'editModal') closeEditModal();
+      else if (activeDialogId === 'pipelineModal') closePipelineModal();
       else closeModal();
       return;
     }
@@ -55,106 +58,60 @@ document.addEventListener('keydown', event => {
   }
 });
 
-// ========================================================
-// TOAST NOTIFICATION SYSTEM
-// ========================================================
+// ── Toasts & Confirmation Dialog ──
 function showToast(message, type = 'info', duration = 3500) {
   const container = $('toastContainer');
   if (!container) return;
-
   const toast = document.createElement('div');
   toast.className = `toast-card toast-${type}`;
-
-  const iconMap = {
-    success: '✅',
-    error: '❌',
-    warning: '⚠️',
-    info: 'ℹ️'
-  };
-
-  toast.innerHTML = `
-    <span class="toast-icon">${iconMap[type] || 'ℹ️'}</span>
-    <div class="toast-body">${escapeHtml(message)}</div>
-    <button type="button" class="toast-close-btn" aria-label="Close">✕</button>
-  `;
-
-  toast.querySelector('.toast-close-btn').addEventListener('click', () => {
-    dismissToast(toast);
-  });
-
-  container.appendChild(toast);
-
-  const timer = setTimeout(() => {
-    dismissToast(toast);
-  }, duration);
-
-  function dismissToast(el) {
+  toast.innerHTML = `<div class="toast-body">${escapeHtml(message)}</div><button type="button" class="toast-close-btn" aria-label="Dismiss">✕</button>`;
+  const dismiss = () => {
     clearTimeout(timer);
-    el.classList.add('toast-hiding');
-    setTimeout(() => el.remove(), 250);
-  }
+    toast.classList.add('toast-hiding');
+    setTimeout(() => toast.remove(), 220);
+  };
+  toast.querySelector('.toast-close-btn').addEventListener('click', dismiss);
+  container.appendChild(toast);
+  const timer = setTimeout(dismiss, duration);
 }
 
-// ========================================================
-// CONFIRMATION DIALOG (Async Promise)
-// ========================================================
-function showConfirmDialog({
-  title = 'Confirm Action',
-  message = 'Are you sure you want to proceed?',
-  detail = '',
-  confirmText = 'Confirm',
-  cancelText = 'Cancel',
-  isDanger = true
-}) {
+function showConfirmDialog({ title = 'Confirm Action', message = 'Are you sure?', detail = '', confirmText = 'Confirm', cancelText = 'Cancel', isDanger = true }) {
   return new Promise(resolve => {
-    const modal = $('confirmModal');
     $('confirmTitle').textContent = title;
     $('confirmMessage').textContent = message;
-
     const detailEl = $('confirmDetail');
-    if (detail) {
-      detailEl.textContent = detail;
-      detailEl.classList.remove('hidden');
-    } else {
-      detailEl.classList.add('hidden');
-    }
+    if (detail) { detailEl.textContent = detail; detailEl.classList.remove('hidden'); }
+    else { detailEl.classList.add('hidden'); }
 
     const okBtn = $('confirmOkBtn');
     okBtn.textContent = confirmText;
-    okBtn.className = isDanger ? 'btn-danger' : 'btn-primary';
-
+    okBtn.className = isDanger ? 'btn btn-danger' : 'btn btn-primary';
     const cancelBtn = $('confirmCancelBtn');
     cancelBtn.textContent = cancelText;
 
     activateDialog('confirmModal', '#confirmCancelBtn');
-
-    function cleanup(result) {
+    const cleanup = result => {
       deactivateDialog('confirmModal');
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
       resolve(result);
-    }
-
-    function onOk() { cleanup(true); }
-    function onCancel() { cleanup(false); }
-
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
     okBtn.addEventListener('click', onOk);
     cancelBtn.addEventListener('click', onCancel);
   });
 }
 
-// API Client
+// ── API Client & Helpers ──
 async function api(url, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...options.headers };
-  const r = await fetch(url, { ...options, headers });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    throw new Error(data.error || 'Request failed');
-  }
+  const res = await fetch(url, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
 }
 
-// IST display helper (browser-side: Asia/Kolkata)
 function toISTDisplay(isoString) {
   if (!isoString) return '';
   return new Date(isoString).toLocaleString('en-IN', {
@@ -164,13 +121,57 @@ function toISTDisplay(isoString) {
   });
 }
 
-// Mobile Sidebar Controls
+function formatDateShort(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatFileSize(bytes) {
+  if (!bytes || !Number.isFinite(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getCountdownString(targetDate) {
+  const diffMs = targetDate.getTime() - Date.now();
+  if (diffMs <= 0) return 'Due now';
+  const hours = Math.floor(diffMs / 3600000);
+  const mins = Math.floor((diffMs % 3600000) / 60000);
+  if (hours >= 24) return `In ${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return `In ${hours}h ${mins}m`;
+}
+
+function sectionError(id, message) {
+  const el = $(id);
+  if (!el) return;
+  el.innerHTML = `<div class="empty-state"><span>${escapeHtml(message)}</span><button type="button" class="btn btn-secondary btn-sm" onclick="refresh()">Retry</button></div>`;
+}
+
+function renderSkeletons(id, kind = 'row', count = 3) {
+  const el = $(id);
+  if (!el) return;
+  el.innerHTML = Array.from({ length: count }, () => `<div class="skeleton-${kind}"></div>`).join('');
+}
+
+// ── Sidebar & Navigation ──
+const tabTitles = {
+  dashboard: 'Dashboard',
+  discover: 'Discover Jobs',
+  feed: 'All Jobs',
+  applications: 'Applications',
+  scheduled: 'Scheduled Emails',
+  profiles: 'CV Profiles',
+  settings: 'Settings'
+};
+
 function toggleSidebar() {
   const open = !$('appSidebar')?.classList.contains('open');
   $('appSidebar')?.classList.toggle('open', open);
   $('sidebarOverlay')?.classList.toggle('active', open);
   $('sidebarToggleBtn')?.setAttribute('aria-expanded', String(open));
-  $('sidebarToggleBtn')?.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
   $('sidebarCloseBtn')?.setAttribute('aria-expanded', String(open));
   if (open) $('sidebarCloseBtn')?.focus();
 }
@@ -179,602 +180,425 @@ function closeSidebar() {
   $('appSidebar')?.classList.remove('open');
   $('sidebarOverlay')?.classList.remove('active');
   $('sidebarToggleBtn')?.setAttribute('aria-expanded', 'false');
-  $('sidebarToggleBtn')?.setAttribute('aria-label', 'Open navigation');
   $('sidebarCloseBtn')?.setAttribute('aria-expanded', 'false');
 }
 
 $('sidebarToggleBtn')?.addEventListener('click', toggleSidebar);
 $('sidebarCloseBtn')?.addEventListener('click', closeSidebar);
 $('sidebarOverlay')?.addEventListener('click', closeSidebar);
-
-// Navigation & Tab Switching
-const tabTitles = {
-  dashboard: 'Dashboard',
-  feed: 'Job Pipeline & Feed',
-  pipeline: 'Job Pipeline',
-  scheduled: 'Scheduled Queue',
-  applications: 'Sent Applications History',
-  settings: 'Settings & CV Profiles'
-};
+$('topbarRefreshBtn')?.addEventListener('click', refresh);
 
 window.switchTab = tabId => {
   currentTab = tabId;
-  document.querySelectorAll('.nav-tab[data-tab]').forEach(b => {
-    b.classList.toggle('active', b.dataset.tab === tabId);
-    if (b.dataset.tab === tabId) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
+  document.querySelectorAll('.nav-tab[data-tab]').forEach(btn => {
+    const active = btn.dataset.tab === tabId;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
-  document.querySelectorAll('.tab-view').forEach(v => {
-    v.classList.toggle('active', v.id === `view-${tabId}`);
+  document.querySelectorAll('.tab-view').forEach(view => {
+    view.classList.toggle('active', view.id === `view-${tabId}`);
   });
-
-  if ($('currentViewTitle')) {
-    $('currentViewTitle').textContent = tabTitles[tabId] || 'Dashboard';
-  }
-
+  if ($('currentViewTitle')) $('currentViewTitle').textContent = tabTitles[tabId] || 'Dashboard';
   closeSidebar();
-  if (window.matchMedia('(max-width: 1024px)').matches && document.activeElement?.closest('#appSidebar')) $('mainContent')?.focus();
 
   if (tabId === 'feed') renderJobFeed();
-  if (tabId === 'pipeline') renderPipeline();
+  if (tabId === 'applications') renderApplicationsView();
   if (tabId === 'scheduled') renderScheduledQueue();
-  if (tabId === 'applications') renderApplicationsTable();
+  if (tabId === 'profiles') renderProfiles();
 };
 
 window.openDiscover = () => {
-  switchTab('dashboard');
-  $('jobText')?.focus();
-};
-window.openProfiles = () => {
-  switchTab('settings');
-  $('profilesListContainer')?.scrollIntoView({ block: 'start' });
+  switchTab('discover');
+  requestAnimationFrame(() => $('jobText')?.focus());
 };
 
 document.querySelectorAll('.nav-tab[data-tab]').forEach(btn => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
+// ── Data Loading ──
 let refreshSequence = 0;
 let lastHealth = null;
 const resourceState = {};
 
-function sectionError(id, message) {
-  const target = $(id);
-  if (!target) return;
-  target.replaceChildren();
-  const text = document.createElement('p');
-  text.textContent = message;
-  const retry = document.createElement('button');
-  retry.className = 'btn-secondary';
-  retry.textContent = 'Retry';
-  retry.addEventListener('click', refresh);
-  target.append(text, retry);
-}
-
-// Each section can finish independently. A slow request cannot hold the others open.
 async function refresh() {
   const sequence = ++refreshSequence;
   const resources = {
-    health: ['/api/health', []], profiles: ['/api/profiles', ['profilesListContainer']],
-    jobs: ['/api/jobs', ['recentJobs', 'jobsFeedContainer', 'pipelineList', 'upcomingFollowups']],
+    health: ['/api/health', []],
+    profiles: ['/api/profiles', ['profilesListContainer']],
+    jobs: ['/api/jobs', ['recentJobs', 'jobsFeedContainer', 'pendingActionsList']],
     scheduled: ['/api/scheduled', ['scheduledList']],
     applications: ['/api/applications', ['applicationsTableContainer']]
   };
+
   const load = async (name, [url, sections]) => {
     resourceState[name] = 'loading';
-    sections.forEach(id => { const el = $(id); if (el) { el.setAttribute('aria-busy', 'true'); el.classList.add('is-loading'); } });
+    sections.forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.setAttribute('aria-busy', 'true');
+      if (name === 'jobs' && id === 'jobsFeedContainer' && !jobs.length) renderSkeletons(id, 'card', 2);
+      if (name === 'profiles' && !profilesList.length) renderSkeletons(id, 'card', 2);
+    });
+
     try {
       const data = await api(url, { signal: AbortSignal.timeout(15000) });
       if (sequence !== refreshSequence) return;
       resourceState[name] = 'ready';
+
       if (name === 'health') {
         lastHealth = data;
-        applicantName = data.applicantName || 'Applicant';
-        $('applicantDisplay').textContent = `${applicantName} · Assistant`;
-        $('sidebarUserName').textContent = applicantName;
-        $('userAvatar').textContent = applicantName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase();
-        updateStatusPills(data);
-      } else if (name === 'profiles') { profilesList = data || []; renderProfiles(); }
-      else if (name === 'jobs') {
-        jobs = data || [];
-        $('badge-jobs').textContent = jobs.length;
-        renderDashboardStats(); renderJobFeed(); renderPipeline();
+        applicantName = data.applicantName || 'Workspace User';
+        if ($('sidebarUserName')) $('sidebarUserName').textContent = applicantName;
+        if ($('userAvatar')) {
+          $('userAvatar').textContent = applicantName.split(' ').filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'JF';
+        }
+        renderSettingsView(data);
+      } else if (name === 'profiles') {
+        profilesList = Array.isArray(data) ? data : [];
+        renderProfiles();
+      } else if (name === 'jobs') {
+        jobs = Array.isArray(data) ? data : [];
+        if ($('badge-jobs')) $('badge-jobs').textContent = jobs.length;
+        renderDashboard();
+        renderJobFeed();
+        renderApplicationsView();
       } else if (name === 'scheduled') {
-        scheduledJobs = data || [];
-        $('badge-scheduled').textContent = scheduledJobs.length;
+        scheduledJobs = Array.isArray(data) ? data : [];
+        if ($('badge-scheduled')) $('badge-scheduled').textContent = scheduledJobs.length;
         renderScheduledQueue();
-        if (resourceState.jobs === 'ready') renderDashboardStats();
-      } else {
-        applications = data || [];
-        $('badge-apps').textContent = applications.length;
-        renderApplicationsTable();
-        if (resourceState.jobs === 'ready') renderDashboardStats();
+        if (resourceState.jobs === 'ready') { renderDashboard(); renderApplicationsView(); }
+      } else if (name === 'applications') {
+        applications = Array.isArray(data) ? data : [];
+        const sentCount = jobs.filter(j => j.status === 'Email sent' || j.sentAt).length || applications.length;
+        if ($('badge-apps')) $('badge-apps').textContent = sentCount;
+        renderApplicationsView();
+        if (resourceState.jobs === 'ready') renderDashboard();
       }
-      if (lastHealth && resourceState.profiles === 'ready') renderSettingsView(lastHealth);
     } catch (err) {
       if (sequence !== refreshSequence) return;
       resourceState[name] = 'error';
       sections.forEach(id => sectionError(id, `Could not load ${name}. ${err.message}`));
       if (name === 'jobs') {
-        ['stat-total-jobs', 'stat-sent-apps', 'stat-suitable', 'stat-shortlisted', 'stat-interviews', 'stat-offers', 'stat-top-match'].forEach(id => { $(id).textContent = '—'; });
-        $('dailySummary').textContent = 'Job summary unavailable.';
-        $('dashboardFunnel').textContent = 'Funnel unavailable.';
+        ['stat-total-jobs', 'stat-recommended', 'stat-sent-apps'].forEach(id => { if ($(id)) $(id).textContent = '—'; });
       }
-      if (name === 'scheduled') $('stat-scheduled-apps').textContent = '—';
-      if (['scheduled', 'applications'].includes(name) && resourceState.jobs === 'ready') renderDashboardStats();
-      if (name === 'health') {
-        ['setting-db-info', 'setting-gmail-info', 'setting-telegram-info'].forEach(id => { if ($(id)) $(id).textContent = 'Status unavailable. Use Refresh to retry.'; });
-      }
+      if (name === 'scheduled' && $('stat-scheduled-apps')) $('stat-scheduled-apps').textContent = '—';
+      if (name === 'health') renderSettingsError();
     } finally {
-      if (sequence === refreshSequence) sections.forEach(id => { const el = $(id); if (el) { el.setAttribute('aria-busy', 'false'); el.classList.remove('is-loading'); } });
+      if (sequence === refreshSequence) {
+        sections.forEach(id => $(id)?.setAttribute('aria-busy', 'false'));
+      }
     }
   };
+
   await Promise.allSettled(Object.entries(resources).map(([name, spec]) => load(name, spec)));
-}
-
-function updateStatusPills(health) {
-  const gmailPill = $('gmailStatus');
-  if (health.gmailConfigured) {
-    gmailPill.className = 'status-pill online';
-    gmailPill.innerHTML = '<span class="dot"></span> Gmail Online';
-  } else {
-    gmailPill.className = 'status-pill offline';
-    gmailPill.innerHTML = '<span class="dot"></span> Gmail Not Configured';
-  }
-
-  const dbPill = $('dbStatus');
-  if (health.mongoConnected) {
-    dbPill.className = 'status-pill online';
-    dbPill.innerHTML = '<span class="dot"></span> MongoDB Atlas';
-  } else {
-    dbPill.className = 'status-pill';
-    dbPill.innerHTML = '<span class="dot"></span> Local Storage';
+  if (sequence === refreshSequence) {
+    const trackedCount = jobs.filter(j => mapPipelineDisplayStage(j) !== null).length;
+    if ($('badge-apps')) $('badge-apps').textContent = trackedCount;
   }
 }
 
-// 1. DASHBOARD TAB
-function indiaDate(value = new Date()) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
-  const part = type => parts.find(p => p.type === type).value;
-  return `${part('year')}-${part('month')}-${part('day')}`;
+// ── Domain Helpers ──
+function isRecommendedJob(job) {
+  const best = job.ranking?.[0];
+  if (!best) return false;
+  return best.recommendation === 'Apply' && best.isEligible !== false;
 }
 
-function reachedStage(job, stage) {
-  const p = job.pipeline || {};
-  const stages = [p.stage, ...(p.timeline || []).flatMap(e => [e.from, e.to])];
-  if (stage === 'Applied') return stages.some(s => ['Applied', 'Follow-up Due', 'Interview', 'Offer'].includes(s));
-  return stages.includes(stage);
+function mapPipelineDisplayStage(job) {
+  const pStage = job.pipeline?.stage;
+  if (pStage === 'Offer') return 'Offer';
+  if (pStage === 'Interview') return 'Interview';
+  if (pStage === 'Rejected' || pStage === 'Withdrawn') return 'Rejected';
+  if (job.status === 'Email sent' || job.sentAt || pStage === 'Applied' || pStage === 'Follow-up Due') return 'Email sent';
+  if (job.status === 'Scheduled') return 'Scheduled';
+  if (job.status === 'Saved' || pStage === 'Shortlisted' || pStage === 'Ready to Apply') return 'Saved';
+  return null;
 }
 
-function suitableJob(job) {
-  return (job.ranking || []).some(r => r.isEligible === true && r.recommendation === 'Apply');
+function stageBadgeClass(stage) {
+  if (stage === 'Offer' || stage === 'Email sent') return 'badge-success';
+  if (stage === 'Interview' || stage === 'Scheduled') return 'badge-accent';
+  if (stage === 'Rejected' || stage === 'Schedule failed') return 'badge-danger';
+  if (stage === 'Ambiguous' || stage === 'Follow-up Due') return 'badge-warning';
+  return 'badge-neutral';
 }
 
-function renderDashboardStats() {
-  $('stat-total-jobs').textContent = jobs.length;
-  const suitable = jobs.filter(suitableJob);
-  const applied = jobs.filter(j => reachedStage(j, 'Applied'));
-  const interviews = jobs.filter(j => reachedStage(j, 'Interview'));
-  const offers = jobs.filter(j => reachedStage(j, 'Offer'));
-  $('stat-sent-apps').textContent = applied.length;
-  $('stat-scheduled-apps').textContent = resourceState.scheduled === 'ready' ? scheduledJobs.length : '—';
-  $('stat-suitable').textContent = suitable.length;
-  $('stat-shortlisted').textContent = jobs.filter(j => j.pipeline?.stage === 'Shortlisted').length;
-  $('stat-interviews').textContent = interviews.length;
-  $('stat-offers').textContent = offers.length;
-  const today = indiaDate();
-  const newToday = jobs.filter(j => indiaDate(j.createdAt) === today).length;
-  const updatesToday = jobs.reduce((n, j) => n + (j.pipeline?.timeline || []).filter(e => indiaDate(e.at) === today).length, 0);
-  $('dailySummary').textContent = `${newToday} jobs discovered today · ${updatesToday} pipeline updates`;
-  const suitableIds = new Set(suitable.map(j => j.id));
-  const suitableApplied = applied.filter(j => suitableIds.has(j.id));
-  const funnel = [['Discovered', jobs.length], ['Suitable', suitable.length], ['Applied', suitableApplied.length], ['Interview', interviews.filter(j => suitableIds.has(j.id)).length], ['Offer', offers.filter(j => suitableIds.has(j.id)).length]];
-  $('dashboardFunnel').innerHTML = funnel.map(([label, count]) => `<div class="funnel-step"><span>${label}</span><strong>${count}</strong></div>`).join('');
-  const followups = jobs.filter(j => j.pipeline?.followUpAt && ['Applied', 'Follow-up Due', 'Interview'].includes(j.pipeline.stage))
-    .sort((a, b) => a.pipeline.followUpAt.localeCompare(b.pipeline.followUpAt)).slice(0, 6);
-  $('upcomingFollowups').innerHTML = followups.length ? followups.map(j => `
-    <div class="pipeline-item"><div class="pipeline-info"><strong>${escapeHtml(j.parsed?.title || 'Untitled job')}</strong>
-    <span>${escapeHtml(j.parsed?.company || 'Company not specified')} · ${escapeHtml(j.pipeline.followUpAt)}${j.pipeline.followUpAt <= today ? ' · Due' : ''}</span></div>
-    <button class="btn-secondary" data-open-pipeline="${escapeHtml(j.id)}">Review</button></div>`).join('') : '<div class="empty-state">No follow-ups scheduled. Add one in the pipeline after recording an application.</div>';
+function profileNameById(id) {
+  if (!id) return '—';
+  const found = profilesList.find(p => p.id === id);
+  return found ? found.name : id;
+}
 
-  const topMatch = jobs.length
-    ? Math.max(...jobs.map(j => j.ranking?.[0]?.score || 0))
-    : 0;
-  $('stat-top-match').textContent = `${topMatch}%`;
+function workModeFor(job) {
+  const wm = job.parsed?.details?.workMode;
+  if (wm) return wm;
+  const loc = String(job.parsed?.location || '').toLowerCase();
+  if (loc.includes('remote')) return 'Remote';
+  if (loc.includes('hybrid')) return 'Hybrid';
+  if (loc.includes('on-site') || loc.includes('onsite')) return 'On-site';
+  return 'Not specified';
+}
 
-  // Recent Pipeline (up to 4)
-  const recentJobsContainer = $('recentJobs');
+// ── 1. Dashboard ──
+function renderDashboard() {
+  const recommendedCount = jobs.filter(isRecommendedJob).length;
+  const sentCount = jobs.filter(j => j.status === 'Email sent' || j.sentAt).length;
+  const scheduledCount = resourceState.scheduled === 'ready' ? scheduledJobs.length : '—';
+
+  $('stat-total-jobs').textContent = resourceState.jobs === 'ready' ? jobs.length : '—';
+  $('stat-recommended').textContent = resourceState.jobs === 'ready' ? recommendedCount : '—';
+  $('stat-scheduled-apps').textContent = scheduledCount;
+  $('stat-sent-apps').textContent = resourceState.jobs === 'ready' ? sentCount : '—';
+
+  // Recent Jobs (top 5)
+  const recentJobsEl = $('recentJobs');
   if (!jobs.length) {
-    recentJobsContainer.innerHTML = '<div class="empty-state">No jobs added yet. Paste a job post above!</div>';
+    recentJobsEl.innerHTML = `<div class="empty-state"><span>No jobs added yet.</span><button type="button" class="btn btn-primary btn-sm" onclick="openDiscover()">Add your first job</button></div>`;
   } else {
-    recentJobsContainer.innerHTML = jobs.slice(0, 4).map(j => {
+    recentJobsEl.innerHTML = jobs.slice(0, 5).map(j => {
       const p = j.parsed || {};
-      const score = j.ranking?.[0]?.score || 0;
+      const best = j.ranking?.[0] || {};
+      const score = best.score ?? 0;
+      const badgeCls = score >= 70 ? 'badge-success' : score >= 45 ? 'badge-accent' : 'badge-neutral';
       return `
-        <div class="pipeline-item">
-          <div class="pipeline-info">
-            <strong>${escapeHtml(p.title || 'Untitled Job')}</strong>
-            <span>${escapeHtml(p.company || 'Unknown Company')} · ${escapeHtml(p.location || 'Location Not Specified')}</span>
+        <div class="list-row">
+          <div class="list-row-info">
+            <div class="list-row-title">${escapeHtml(p.title || 'Untitled Position')}</div>
+            <div class="list-row-meta">${escapeHtml(p.company || 'Unknown company')} · ${escapeHtml(p.location || 'Location not specified')}</div>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span class="score-badge ${score >= 70 ? 'score-high' : score >= 40 ? 'score-med' : 'score-low'}">${score}%</span>
-            <button class="btn-secondary" style="padding: 6px 10px; font-size:12px;" onclick="openEmailModal('${j.id}')">Review</button>
+          <div class="list-row-right">
+            <span class="badge ${badgeCls}">${score}%</span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">Review</button>
           </div>
-        </div>
-      `;
+        </div>`;
     }).join('');
   }
 
-  // Recent Activity (Scheduled & Sent)
-  const activityContainer = $('recentActivity');
+  // Application Activity (recent scheduled + sent, top 5)
+  const activityEl = $('recentActivity');
   if (resourceState.scheduled !== 'ready' || resourceState.applications !== 'ready') {
-    if (resourceState.scheduled === 'error' || resourceState.applications === 'error') sectionError('recentActivity', 'Recent activity could not be loaded.');
-    else activityContainer.textContent = 'Loading recent activity…';
-    return;
-  }
-  const activityItems = [];
-
-  scheduledJobs.forEach(s => {
-    activityItems.push({
-      type: 'scheduled',
-      title: s.parsed?.title || 'Job Application',
-      company: s.parsed?.company || 'Company',
-      time: s.scheduledAt,
-      id: s.id
-    });
-  });
-
-  applications.slice(0, 3).forEach(a => {
-    activityItems.push({
-      type: 'sent',
-      title: a.title,
-      company: a.company,
-      time: a.sentAt
-    });
-  });
-
-  if (!activityItems.length) {
-    activityContainer.innerHTML = '<div class="empty-state">No scheduled or sent applications yet.</div>';
+    if (resourceState.scheduled === 'error' || resourceState.applications === 'error') {
+      sectionError('recentActivity', 'Could not load recent activity.');
+    }
   } else {
-    activityContainer.innerHTML = activityItems.slice(0, 4).map(item => {
-      if (item.type === 'scheduled') {
-        const timeStr = new Date(item.time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-        return `
-          <div class="pipeline-item" style="border-left: 3px solid var(--brand-primary);">
-            <div class="pipeline-info">
-              <strong>⏰ Scheduled: ${escapeHtml(item.title)}</strong>
-              <span>Target: ${escapeHtml(timeStr)} (${escapeHtml(item.company)})</span>
-            </div>
-            <button class="btn-danger" style="padding: 5px 8px; font-size:11px;" onclick="cancelSchedule('${item.id}')">Cancel</button>
+    const items = [
+      ...scheduledJobs.map(s => ({
+        kind: 'Scheduled',
+        title: s.parsed?.title || 'Job Application',
+        company: s.parsed?.company || 'Company',
+        at: s.scheduledAt,
+        badge: 'badge-accent'
+      })),
+      ...applications.map(a => ({
+        kind: 'Email sent',
+        title: a.title || 'Job Application',
+        company: a.company || 'Company',
+        at: a.sentAt,
+        badge: 'badge-success'
+      }))
+    ].sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0)).slice(0, 5);
+
+    if (!items.length) {
+      activityEl.innerHTML = `<div class="empty-state"><span>No application activity yet.</span></div>`;
+    } else {
+      activityEl.innerHTML = items.map(item => `
+        <div class="list-row">
+          <div class="list-row-info">
+            <div class="list-row-title">${escapeHtml(item.title)}</div>
+            <div class="list-row-meta">${escapeHtml(item.company)} · ${escapeHtml(formatDateShort(item.at))}</div>
           </div>
-        `;
-      } else {
-        const timeStr = new Date(item.time).toLocaleDateString([], { month: 'short', day: 'numeric' });
-        return `
-          <div class="pipeline-item" style="border-left: 3px solid var(--color-emerald);">
-            <div class="pipeline-info">
-              <strong>🚀 Sent: ${escapeHtml(item.title)}</strong>
-            <span>Accepted by provider for ${escapeHtml(item.company)} · ${escapeHtml(timeStr)}</span>
-            </div>
-            <span class="status-tag sent">Accepted</span>
-          </div>
-        `;
-      }
-    }).join('');
+          <span class="badge ${item.badge}">${escapeHtml(item.kind)}</span>
+        </div>`).join('');
+    }
+  }
+
+  // Pending Actions (failed/ambiguous dispatches & upcoming follow-ups)
+  const pendingEl = $('pendingActionsList');
+  const today = new Date().toISOString().slice(0, 10);
+  const actions = [];
+
+  jobs.forEach(j => {
+    const p = j.parsed || {};
+    if (j.status === 'Schedule failed') {
+      actions.push({
+        title: p.title || 'Application',
+        meta: `${p.company || 'Company'} · Scheduled email failed`,
+        badge: 'Needs retry',
+        badgeClass: 'badge-danger',
+        actionHtml: `<button type="button" class="btn btn-primary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">Retry</button>`
+      });
+    } else if (j.status === 'Ambiguous') {
+      actions.push({
+        title: p.title || 'Application',
+        meta: `${p.company || 'Company'} · Check Gmail Sent folder to confirm delivery`,
+        badge: 'Verify send',
+        badgeClass: 'badge-warning',
+        actionHtml: `<button type="button" class="btn btn-secondary btn-sm" onclick="reconcileJob('${escapeHtml(j.id)}', 'confirm_delivered')">Confirm sent</button>`
+      });
+    } else if (j.pipeline?.followUpAt && ['Applied', 'Follow-up Due', 'Interview'].includes(j.pipeline.stage)) {
+      const overdue = j.pipeline.followUpAt <= today;
+      actions.push({
+        title: p.title || 'Application',
+        meta: `${p.company || 'Company'} · Follow-up ${j.pipeline.followUpAt}`,
+        badge: overdue ? 'Due' : 'Follow-up',
+        badgeClass: overdue ? 'badge-warning' : 'badge-neutral',
+        actionHtml: `<button type="button" class="btn btn-secondary btn-sm" onclick="openPipelineModal('${escapeHtml(j.id)}')">Update</button>`
+      });
+    }
+  });
+
+  if (!actions.length) {
+    pendingEl.innerHTML = `<div class="empty-state"><span>You're all caught up — no pending actions right now.</span></div>`;
+  } else {
+    pendingEl.innerHTML = actions.slice(0, 6).map(a => `
+      <div class="list-row">
+        <div class="list-row-info">
+          <div class="list-row-title">${escapeHtml(a.title)}</div>
+          <div class="list-row-meta">${escapeHtml(a.meta)}</div>
+        </div>
+        <div class="list-row-right">
+          <span class="badge ${a.badgeClass}">${escapeHtml(a.badge)}</span>
+          ${a.actionHtml}
+        </div>
+      </div>`).join('');
   }
 }
 
-function renderPipeline() {
-  const container = $('pipelineList');
-  if (!container || resourceState.jobs !== 'ready') return;
-  const filter = $('pipelineFilter')?.value || 'all';
-  const stages = ['Discovered', 'Shortlisted', 'Ready to Apply', 'Applied', 'Follow-up Due', 'Interview', 'Offer', 'Rejected', 'Withdrawn'];
-  if ($('pipelineFilter') && $('pipelineFilter').options.length === 1) {
-    stages.forEach(stage => $('pipelineFilter').add(new Option(stage, stage)));
-  }
-  const filtered = jobs.filter(j => (j.status !== 'Not relevant' || j.pipeline?.revision > 0) && (filter === 'all' || j.pipeline?.stage === filter));
-  if (!filtered.length) { container.innerHTML = '<div class="empty-state">No applications in this view. Add a job or change the status filter.</div>'; return; }
-  container.innerHTML = filtered.map(j => {
-    const p = j.pipeline || {};
-    const allowed = j.pipelineAllowedStages || [p.stage || 'Discovered'];
-    const timeline = (p.timeline || []).slice().reverse().map(e => `<li>${escapeHtml(e.at ? new Date(e.at).toLocaleString() : 'Date unknown')} · ${escapeHtml(e.type === 'stage_changed' ? `${e.from} → ${e.to}` : 'Details updated')}</li>`).join('');
-    return `<article class="pipeline-card" data-pipeline-card="${escapeHtml(j.id)}">
-      <div class="section-head"><div><h3>${escapeHtml(j.parsed?.title || 'Untitled job')}</h3><p>${escapeHtml(j.parsed?.company || 'Company not specified')} · ${escapeHtml(p.stage || 'Discovered')}</p></div></div>
-      <form class="pipeline-form" data-pipeline-id="${escapeHtml(j.id)}" data-revision="${p.revision || 0}">
-        <label>Application status<select name="stage">${allowed.map(s => `<option value="${escapeHtml(s)}" ${s === p.stage ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select></label>
-        <label>Applied date<input type="date" name="appliedAt" value="${escapeHtml(p.appliedAt)}"></label>
-        <label>Follow-up date<input type="date" name="followUpAt" value="${escapeHtml(p.followUpAt)}"></label>
-        <label>Default follow-up (business days)<input type="number" name="followUpBusinessDays" min="1" max="30" value="${p.followUpBusinessDays || 4}"></label>
-        <label>Recruiter name<input name="recruiterName" value="${escapeHtml(p.recruiterName)}"></label>
-        <label>Recruiter email<input type="email" name="recruiterEmail" value="${escapeHtml(p.recruiterEmail)}"></label>
-        <label>Recruiter response<textarea name="recruiterResponse">${escapeHtml(p.recruiterResponse)}</textarea></label>
-        <label>Notes<textarea name="notes">${escapeHtml(p.notes)}</textarea></label>
-        <button class="btn-primary" type="submit">Save pipeline details</button>
-      </form>
-      <details><summary>Application timeline</summary>${timeline ? `<ol>${timeline}</ol>` : '<p>No changes recorded yet.</p>'}</details>
-    </article>`;
-  }).join('');
-}
-
-window.openPipeline = id => {
-  if ($('pipelineFilter')) $('pipelineFilter').value = 'all';
-  switchTab('pipeline');
-  renderPipeline();
-  [...document.querySelectorAll('[data-pipeline-card]')].find(el => el.dataset.pipelineCard === id)?.scrollIntoView({ block: 'start' });
-};
-document.addEventListener('click', event => {
-  const button = event.target.closest('[data-open-pipeline]');
-  if (button) openPipeline(button.dataset.openPipeline);
-});
-$('pipelineFilter')?.addEventListener('change', renderPipeline);
-$('pipelineList')?.addEventListener('submit', async event => {
-  const form = event.target.closest('.pipeline-form');
-  if (!form) return;
-  event.preventDefault();
-  const button = form.querySelector('button[type="submit"]');
-  const values = Object.fromEntries(new FormData(form));
-  values.revision = Number(form.dataset.revision);
-  values.followUpBusinessDays = Number(values.followUpBusinessDays);
-  const original = jobs.find(j => j.id === form.dataset.pipelineId)?.pipeline;
-  if (!values.appliedAt && !original?.appliedAt) delete values.appliedAt;
-  if (!values.followUpAt && !original?.followUpAt) delete values.followUpAt;
-  button.disabled = true;
-  try {
-    await api(`/api/jobs/${encodeURIComponent(form.dataset.pipelineId)}/pipeline`, { method: 'PATCH', body: JSON.stringify(values) });
-    await refresh();
-    showToast('Pipeline details saved.', 'success');
-  } catch (err) { showToast(err.message, 'error'); }
-  finally { button.disabled = false; }
-});
-
-function formatScheduleToastDate(date) {
-  const d = date.getDate();
-  const m = date.toLocaleString('en-US', { month: 'short' });
-  const t = date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-  return `${d} ${m} at ${t}`;
-}
-
-// 2. JOB FEED TAB
+// ── 2. All Jobs Feed ──
 function renderJobFeed() {
   const container = $('jobsFeedContainer');
+  if (!container) return;
   const query = ($('jobSearch')?.value || '').toLowerCase().trim();
+  const recFilter = $('recFilter')?.value || 'all';
   const statusFilter = $('statusFilter')?.value || 'all';
   const sortFilter = $('sortFilter')?.value || 'score';
 
   let filtered = [...jobs];
-
   if (query) {
     filtered = filtered.filter(j => {
       const p = j.parsed || {};
-      const searchTarget = `${p.title} ${p.company} ${p.location} ${(p.skills || []).join(' ')} ${p.raw}`.toLowerCase();
-      return searchTarget.includes(query);
+      return `${p.title} ${p.company} ${p.location} ${(p.skills || []).join(' ')}`.toLowerCase().includes(query);
     });
   }
-
+  if (recFilter !== 'all') {
+    filtered = filtered.filter(j => (j.ranking?.[0]?.recommendation || 'Do not apply') === recFilter);
+  }
   if (statusFilter !== 'all') {
     filtered = filtered.filter(j => j.status === statusFilter);
   }
-
-  if (sortFilter === 'score') {
-    filtered.sort((a, b) => (b.ranking?.[0]?.score || 0) - (a.ranking?.[0]?.score || 0));
-  } else if (sortFilter === 'newest') {
-    filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  }
+  if (sortFilter === 'score') filtered.sort((a, b) => (b.ranking?.[0]?.score || 0) - (a.ranking?.[0]?.score || 0));
+  else filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   if (!filtered.length) {
-    container.innerHTML = '<div class="empty-state">No matching jobs found. Try adjusting your search query or filters.</div>';
+    container.innerHTML = `<div class="empty-state"><span>No jobs match your current filters.</span>${!jobs.length ? `<button type="button" class="btn btn-primary btn-sm" onclick="openDiscover()">Add a Job</button>` : ''}</div>`;
     return;
   }
 
   container.innerHTML = filtered.map(j => {
     const p = j.parsed || {};
-    const selected = (j.ranking || []).find(x => x.id === j.selectedProfileId) || j.ranking?.[0] || {};
-    const score = selected.score || 0;
-    const validationScore = j.jobValidationScore ?? j.qualityScore;
+    const best = (j.ranking || []).find(r => r.id === j.selectedProfileId) || j.ranking?.[0] || {};
+    const score = best.score ?? 0;
+    const recommendation = best.recommendation || (score >= 60 && best.isEligible !== false ? 'Apply' : 'Do not apply');
     const isSent = j.status === 'Email sent' || Boolean(j.sentAt);
+    const valScore = j.jobValidationScore ?? j.qualityScore;
+    const valStatus = valScore === undefined ? 'Not checked' : valScore >= 70 ? 'Valid' : valScore >= 45 ? 'Review' : 'Low quality';
+    const valBadge = valScore >= 70 ? 'badge-success' : valScore >= 45 ? 'badge-warning' : 'badge-neutral';
+    const jobLink = j.linkedinUrl || j.sourceUrl || p.url || '';
 
-    // Authoritative Recommendation ("Apply" vs "Do not apply") & Explanations
-    const recommendation = selected.recommendation || (score >= 60 && selected.isEligible !== false ? 'Apply' : 'Do not apply');
-    const why = selected.why || (recommendation === 'Apply' ? 'Strong skill alignment, suitable experience, and preferred location.' : 'Low skill alignment or role mismatch with available CV profiles.');
-    const gaps = selected.gaps || '';
+    const reqMatched = (best.breakdown?.requiredSkills?.matched || []).map(s => `<span class="skill-pill matched">${escapeHtml(s)}</span>`).join('');
+    const reqMissing = (best.breakdown?.requiredSkills?.missing || []).map(s => `<span class="skill-pill missing">${escapeHtml(s)}</span>`).join('');
+    const skillsList = (reqMatched || reqMissing)
+      ? `${reqMatched}${reqMissing}`
+      : (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('');
 
-    // Required vs Preferred skills breakdown
-    const reqMatched = (selected.breakdown?.requiredSkills?.matched || []).map(s => `<span class="skill-pill required-matched">✓ ${escapeHtml(s)}</span>`).join('');
-    const reqMissing = (selected.breakdown?.requiredSkills?.missing || []).map(s => `<span class="skill-pill required-missing">✗ ${escapeHtml(s)}</span>`).join('');
-    const prefMatched = (selected.breakdown?.preferredSkills?.matched || []).map(s => `<span class="skill-pill preferred-matched">★ ${escapeHtml(s)}</span>`).join('');
-    const fallbackSkills = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('');
-    
-    const skillsHtml = (reqMatched || reqMissing || prefMatched)
-      ? `${reqMatched} ${reqMissing} ${prefMatched}`
-      : fallbackSkills || '<span style="font-size:12px; color:var(--text-muted);">No specific tech tags detected</span>';
-
-    const unmet = (selected.unmetRequirements || p.unmetRequirements || []);
-    const unmetHtml = unmet.length ? `<div class="unmet-banner">⚠️ ${escapeHtml(unmet.join(' · '))}</div>` : '';
-    const explanationHtml = selected.explanation ? `<div class="match-explanation">💡 <strong>Match breakdown:</strong> ${escapeHtml(selected.explanation)}</div>` : '';
-
-    const rankingHtml = (j.ranking || []).map(r => `
-      <div class="rank-item ${r.id === j.selectedProfileId ? 'selected' : ''}">
-        <strong>${r.score}%</strong>
-        <span>${escapeHtml(r.name)}${r.id === j.selectedProfileId ? ' ✓' : ''}</span>
-      </div>
-    `).join('');
-
-    let statusClass = 'review';
-    if (j.status === 'Scheduled') statusClass = 'scheduled';
-    if (j.status === 'Email sent') statusClass = 'sent';
-    if (j.status === 'Not relevant') statusClass = 'not-relevant';
-    if (j.status === 'Schedule failed') statusClass = 'failed';
-    if (j.status === 'Ambiguous') statusClass = 'ambiguous';
-    if (j.status === 'Sending') statusClass = 'sending';
-
-    // Scheduled time in IST
-    const scheduledTimeIST = j.scheduledAt
-      ? (j.scheduledAtIST || toISTDisplay(j.scheduledAt))
-      : '';
-
-    // Sent time in IST
-    const sentTimeIST = j.sentAt
-      ? (j.sentAtIST || toISTDisplay(j.sentAt))
-      : '';
-
-    // Schedule failed / Ambiguous banner with reason + action buttons
-    const failureBannerHtml = j.status === 'Schedule failed' && j.failureReason
-      ? `<div class="failure-banner">❌ <strong>Schedule failed:</strong> ${escapeHtml(j.failureReason)} <button class="btn-primary btn-sm" onclick="openEmailModal('${j.id}')">Retry</button></div>`
+    const noticeHtml = j.status === 'Schedule failed' && j.failureReason
+      ? `<div class="inline-notice danger"><span>Scheduled send failed: ${escapeHtml(j.failureReason)}</span><button type="button" class="btn btn-primary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">Retry</button></div>`
       : j.status === 'Ambiguous'
-      ? `<div class="failure-banner" style="background:#fffbeb; border-color:#fde68a; color:#92400e;">
-           <span>⚠️ <strong>Dispatch Ambiguous:</strong> Transmission interrupted or timed out. Check Gmail Sent folder.</span>
-           <div style="display:inline-flex; gap:6px; margin-left:auto;">
-             <button class="btn-primary btn-sm" style="background:#10b981; border-color:#059669;" onclick="reconcileJob('${j.id}', 'confirm_delivered')">✅ Confirm Delivered</button>
-             <button class="btn-secondary btn-sm" onclick="reconcileJob('${j.id}', 'retry_schedule')">🔁 Reschedule</button>
-             <button class="btn-muted btn-sm" onclick="reconcileJob('${j.id}', 'mark_cancelled')">Cancel</button>
-           </div>
-         </div>`
-      : '';
-
-    // LinkedIn / source link
-    const jobLink = j.linkedinUrl || j.sourceUrl || (p.url && p.url.includes('linkedin') ? p.url : '') || j.sourceUrl;
-    const isLinkedIn = jobLink && /linkedin\.com/i.test(jobLink);
-    const jobLinkHtml = jobLink
-      ? `<a href="${escapeHtml(jobLink)}" target="_blank" rel="noreferrer" class="btn-text linkedin-link">${isLinkedIn ? '🔗 View on LinkedIn' : '🌐 View Source'} ↗</a>`
-      : '';
-
-    // Copy/Share link button
-    const copyLinkHtml = jobLink
-      ? `<button class="btn-secondary btn-sm" onclick="copyJobLink('${escapeHtml(jobLink)}')" title="Copy job link">📋 Copy Link</button>`
-      : '';
-
-    const warningsHtml = (j.validationWarnings && j.validationWarnings.length)
-      ? `<div class="validation-warnings-list" style="margin-top:8px; margin-bottom:8px; padding:6px 10px;">${j.validationWarnings.map(w => `<div class="warning-item" style="font-size:11px;">⚠️ ${escapeHtml(w)}</div>`).join('')}</div>`
+      ? `<div class="inline-notice warning"><span>Delivery status needs confirmation in Gmail Sent folder.</span><div class="card-actions"><button type="button" class="btn btn-primary btn-sm" onclick="reconcileJob('${escapeHtml(j.id)}', 'confirm_delivered')">Confirm Sent</button><button type="button" class="btn btn-secondary btn-sm" onclick="reconcileJob('${escapeHtml(j.id)}', 'retry_schedule')">Reschedule</button></div></div>`
       : '';
 
     return `
       <article class="job-card" data-job-id="${escapeHtml(j.id)}">
         <div class="job-card-head">
           <div>
-            <h3 class="job-title">${escapeHtml(p.title || 'Developer Position')}</h3>
-            <div class="job-meta">
-              <span>🏢 ${escapeHtml(p.company || 'Company Unspecified')}</span>
-              <span>📍 ${escapeHtml(p.location || 'Location Unspecified')}</span>
-              <span>💼 ${escapeHtml(p.experience || 'Exp not stated')}</span>
-              <span>Source: ${escapeHtml(j.source)}</span>
-            </div>
+            <h3 class="job-title">${escapeHtml(p.title || 'Untitled Position')}</h3>
+            <div class="job-company-line">${escapeHtml(p.company || 'Company not specified')}</div>
           </div>
-          <div style="text-align:right;">
-            <span class="rec-badge ${recommendation === 'Apply' ? 'rec-apply' : 'rec-reject'}">
-              ${recommendation === 'Apply' ? '✓ Apply' : '✗ Do not apply'} · ${score}%
-            </span>
-            ${validationScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">Job validation: ${validationScore}%</div>` : ''}
-            ${j.recommendedProfileId ? `<div>Recommended CV: ${escapeHtml(j.ranking?.find(r => r.id === j.recommendedProfileId)?.name || j.recommendedProfileId)}</div>` : ''}
-            ${j.rankingRefreshPending ? '<div>Ranking update pending. Refresh to retry.</div>' : ''}
-            ${selected.legacyScore !== undefined ? `<div style="font-size:11px; color:var(--text-muted); margin-top:3px;">(Legacy Keyword: ${selected.legacyScore}%)</div>` : ''}
+          <div class="job-match-summary">
+            <span class="badge ${valBadge}">${escapeHtml(valStatus)}</span>
+            <span class="badge ${recommendation === 'Apply' ? 'badge-success' : 'badge-neutral'}">${escapeHtml(recommendation)}</span>
+            <span class="badge badge-accent">${score}% match</span>
           </div>
         </div>
 
-        <!-- Clear Recommendation Callout with Why & Gaps -->
-        <div class="rec-card ${recommendation === 'Apply' ? 'rec-card-apply' : 'rec-card-reject'}">
-          <div class="rec-card-title">
-            <strong class="rec-decision ${recommendation === 'Apply' ? 'text-apply' : 'text-reject'}">${recommendation}</strong>
-            <span class="rec-score-pill">${score}% Match</span>
-            ${selected.seniorityLevel ? `<span class="rec-score-pill" style="background:var(--bg-secondary); border:1px solid var(--border-color);">Level: ${escapeHtml(selected.seniorityLevel)}</span>` : ''}
-            ${selected.isEligible === false ? `<span class="rec-score-pill" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; font-weight:600;">⚠️ Ineligible Level</span>` : ''}
-            ${selected.breakdown?.roleMatch?.score !== undefined ? `<span class="rec-score-pill" style="background:var(--bg-secondary);">Role: ${selected.breakdown.roleMatch.score}% · Overall: ${score}%</span>` : ''}
-            ${selected.confidence ? `<span class="rec-score-pill confidence-pill confidence-${escapeHtml(selected.confidence.level.toLowerCase())}">🎯 ${escapeHtml(selected.confidence.level)} Confidence</span>` : ''}
-          </div>
-          <div class="rec-why"><strong>Why:</strong> ${escapeHtml(why)}</div>
-          ${gaps && gaps !== 'None. All detected skills match profile.' ? `<div class="rec-gaps"><strong>Gaps:</strong> ${escapeHtml(gaps)}</div>` : ''}
+        <div class="job-meta-grid">
+          <div class="meta-item"><div class="meta-label">Location</div><div class="meta-value">${escapeHtml(p.location || 'Not specified')}</div></div>
+          <div class="meta-item"><div class="meta-label">Experience</div><div class="meta-value">${escapeHtml(p.experience || 'Not stated')}</div></div>
+          <div class="meta-item"><div class="meta-label">Work Mode</div><div class="meta-value">${escapeHtml(workModeFor(j))}</div></div>
+          <div class="meta-item"><div class="meta-label">Best CV</div><div class="meta-value">${escapeHtml(best.name || profileNameById(j.selectedProfileId))}</div></div>
         </div>
 
-        ${failureBannerHtml}
-        ${unmetHtml}
-        ${warningsHtml}
-        <div class="skill-pills">${skillsHtml}</div>
-        ${explanationHtml}
-        <div class="profiles-ranking-strip">${rankingHtml}</div>
+        ${noticeHtml}
+
+        <details class="job-details-drawer">
+          <summary>View match details &amp; skill breakdown</summary>
+          <div class="job-details-body">
+            ${best.why ? `<div><strong>Summary:</strong> ${escapeHtml(best.why)}</div>` : ''}
+            ${best.gaps ? `<div><strong>Skill gaps:</strong> ${escapeHtml(best.gaps)}</div>` : ''}
+            ${skillsList ? `<div><strong>Skills</strong><div class="pill-group">${skillsList}</div></div>` : ''}
+            ${(best.unmetRequirements || []).length ? `<div><strong>Unmet requirements:</strong> ${escapeHtml(best.unmetRequirements.join(' · '))}</div>` : ''}
+            ${(j.validationWarnings || []).length ? `<div><strong>Posting warnings:</strong> ${escapeHtml(j.validationWarnings.join(' · '))}</div>` : ''}
+          </div>
+        </details>
 
         <div class="job-footer">
-          <div>
-            <span class="status-tag ${statusClass}">${escapeHtml(j.status || 'Needs review')}</span>
-            ${scheduledTimeIST ? `<span style="font-size:12px; color:var(--brand-primary); margin-left:8px; font-weight:600;">⏰ Scheduled: ${escapeHtml(scheduledTimeIST)} IST</span>` : ''}
-            ${sentTimeIST ? `<span style="font-size:12px; color:var(--color-emerald); margin-left:8px;">✅ Sent: ${escapeHtml(sentTimeIST)} IST</span>` : ''}
+          <div class="job-match-summary">
+            <span class="badge ${stageBadgeClass(mapPipelineDisplayStage(j) || j.status)}">${escapeHtml(j.status || 'Needs review')}</span>
+            ${j.scheduledAt ? `<span class="helper-text" style="margin:0;">Scheduled ${escapeHtml(toISTDisplay(j.scheduledAt))}</span>` : ''}
+            ${j.sentAt ? `<span class="helper-text" style="margin:0;">Sent ${escapeHtml(formatDateShort(j.sentAt))}</span>` : ''}
           </div>
 
           <div class="job-actions">
-            <button class="btn-primary" onclick="openEmailModal('${j.id}')">
-              <span>${j.status === 'Scheduled' ? 'Edit / Reschedule' : j.status === 'Schedule failed' ? '🔁 Retry Schedule' : 'Prepare & Send / Schedule'}</span>
-            </button>
-            <button class="btn-secondary" onclick="openEditModal('${j.id}')" title="Edit extracted job fields">✏️ Edit</button>
-            <button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Saved')">Save</button>
-            <button class="btn-secondary" data-open-pipeline="${escapeHtml(j.id)}">Track application</button>
-            ${j.status !== 'Not relevant' ? `<button class="btn-muted" onclick="updateJobStatus('${j.id}', 'Not relevant')" title="Exclude from active pipeline">🚫 Not Relevant</button>` : `<button class="btn-secondary" onclick="updateJobStatus('${j.id}', 'Needs review')">Restore</button>`}
-            ${!isSent ? `<button class="btn-danger" onclick="deleteJob('${j.id}')" title="Permanently delete job">🗑️ Delete</button>` : `<span class="locked-sent-tag">🔒 Sent (Protected)</span>`}
-            ${jobLinkHtml}
-            ${copyLinkHtml}
+            <button type="button" class="btn btn-primary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">${j.status === 'Scheduled' ? 'Edit Schedule' : 'Prepare Email'}</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openPipelineModal('${escapeHtml(j.id)}')">Track</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openEditModal('${escapeHtml(j.id)}')">Edit</button>
+            ${j.status !== 'Saved' && !isSent ? `<button type="button" class="btn btn-secondary btn-sm" onclick="updateJobStatus('${escapeHtml(j.id)}', 'Saved')">Save</button>` : ''}
+            ${jobLink ? `<a href="${escapeHtml(jobLink)}" target="_blank" rel="noreferrer" class="btn btn-secondary btn-sm">Source ↗</a>` : ''}
+            ${!isSent ? `<button type="button" class="btn btn-danger btn-sm" onclick="deleteJob('${escapeHtml(j.id)}')">Delete</button>` : `<span class="badge badge-neutral">Locked</span>`}
           </div>
         </div>
-      </article>
-    `;
+      </article>`;
   }).join('');
 }
 
-// 3. SCHEDULED QUEUE TAB
-function renderScheduledQueue() {
-  const container = $('scheduledList');
-  if (!scheduledJobs.length) {
-    container.innerHTML = '<div class="empty-state">No scheduled applications in queue. When reviewing a job, choose "Schedule for Later" to queue it for automated morning delivery!</div>';
-    return;
-  }
+$('jobSearch')?.addEventListener('input', renderJobFeed);
+$('recFilter')?.addEventListener('change', renderJobFeed);
+$('statusFilter')?.addEventListener('change', renderJobFeed);
+$('sortFilter')?.addEventListener('change', renderJobFeed);
 
-  container.innerHTML = scheduledJobs.map(s => {
-    const p = s.parsed || {};
-    const scheduledDate = new Date(s.scheduledAt);
-    // Show IST time
-    const timeIST = s.scheduledAtIST || toISTDisplay(s.scheduledAt);
-    const countdown = getCountdownString(scheduledDate);
+// ── 3. Applications (Unified Pipeline) ──
+$('stageFilterRow')?.addEventListener('click', event => {
+  const chip = event.target.closest('[data-stage-filter]');
+  if (!chip) return;
+  activeStageFilter = chip.dataset.stageFilter;
+  document.querySelectorAll('#stageFilterRow .chip').forEach(c => c.classList.toggle('active', c === chip));
+  renderApplicationsView();
+});
 
-    return `
-      <div class="scheduled-card">
-        <div class="scheduled-info">
-          <h3>${escapeHtml(p.title || 'Application')} @ ${escapeHtml(p.company || 'Hiring Team')}</h3>
-          <div style="font-size:13px; color:var(--text-muted); margin-bottom:4px;">
-            To: <strong>${escapeHtml(s.recipient || 'HR Recruiter')}</strong> · CV: ${escapeHtml(s.selectedResumeFile || 'Resume PDF')}
-          </div>
-          <div class="scheduled-timing">
-            <span>📅 Dispatches: <strong>${escapeHtml(timeIST)} IST</strong></span>
-            <span class="countdown-badge">${escapeHtml(countdown)}</span>
-          </div>
-          ${s.status === 'Schedule failed' && s.failureReason
-            ? `<div class="failure-banner" style="margin-top:8px;">❌ <strong>Last attempt failed:</strong> ${escapeHtml(s.failureReason)}</div>`
-            : ''}
-        </div>
-
-        <div style="display:flex; gap:10px;">
-          <button class="btn-secondary" onclick="openEmailModal('${s.id}')">Edit Draft</button>
-          <button class="btn-danger" onclick="cancelSchedule('${s.id}')">Cancel Schedule</button>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function getCountdownString(targetDate) {
-  const diffMs = targetDate.getTime() - Date.now();
-  if (diffMs <= 0) return 'Sending now...';
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const diffMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-  if (diffHours > 24) {
-    const days = Math.floor(diffHours / 24);
-    return `In ${days} day(s) ${diffHours % 24}h`;
-  }
-  return `In ${diffHours}h ${diffMins}m`;
-}
-
-// 4. SENT APPLICATIONS TAB
-function renderApplicationsTable() {
+function renderApplicationsView() {
   const container = $('applicationsTableContainer');
-  if (!applications.length) {
-    container.innerHTML = '<div class="empty-state">No applications sent yet. Sent emails will appear here with proof of delivery.</div>';
+  if (!container) return;
+
+  const tracked = jobs.filter(j => {
+    const stage = mapPipelineDisplayStage(j);
+    if (!stage) return false;
+    return activeStageFilter === 'all' || stage === activeStageFilter;
+  });
+
+  if (!tracked.length) {
+    container.innerHTML = `<div class="empty-state"><span>No applications in this stage.</span></div>`;
     return;
   }
 
@@ -782,72 +606,133 @@ function renderApplicationsTable() {
     <table class="apps-table">
       <thead>
         <tr>
-          <th>Role & Position</th>
           <th>Company</th>
-          <th>Recipient Email</th>
-          <th>Attached CV Profile</th>
-          <th>Date Sent</th>
+          <th>Position</th>
+          <th>Application Date</th>
+          <th>Selected CV</th>
           <th>Status</th>
+          <th>Next Follow-up</th>
+          <th>Actions</th>
         </tr>
       </thead>
       <tbody>
-        ${applications.map(a => `
-          <tr>
-            <td data-label="Role"><strong>${escapeHtml(a.title)}</strong></td>
-            <td data-label="Company">${escapeHtml(a.company)}</td>
-            <td data-label="Recipient"><code style="font-family:var(--font-mono); font-size:12px;">${escapeHtml(a.recipient)}</code></td>
-            <td data-label="CV profile">${escapeHtml(a.profileId || 'Full Stack')}</td>
-            <td data-label="Accepted">${escapeHtml(new Date(a.sentAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
-            <td data-label="Status"><span class="status-tag sent">Accepted by provider</span></td>
-          </tr>
-        `).join('')}
+        ${tracked.map(j => {
+          const p = j.parsed || {};
+          const stage = mapPipelineDisplayStage(j) || 'Saved';
+          const isSent = j.status === 'Email sent' || Boolean(j.sentAt);
+          const appDate = j.pipeline?.appliedAt || j.sentAt || j.scheduledAt || j.createdAt;
+          return `
+            <tr>
+              <td data-label="Company"><strong>${escapeHtml(p.company || 'Not specified')}</strong></td>
+              <td data-label="Position">${escapeHtml(p.title || 'Untitled Position')}</td>
+              <td data-label="Date">${escapeHtml(formatDateShort(appDate))}</td>
+              <td data-label="Selected CV">${escapeHtml(profileNameById(j.selectedProfileId))}</td>
+              <td data-label="Status"><span class="badge ${stageBadgeClass(stage)}">${escapeHtml(stage)}</span></td>
+              <td data-label="Follow-up">${escapeHtml(j.pipeline?.followUpAt || '—')}</td>
+              <td data-label="Actions">
+                <div class="card-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="openPipelineModal('${escapeHtml(j.id)}')">Update</button>
+                  ${!isSent ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">Email</button>` : `<span class="badge badge-neutral">Protected</span>`}
+                </div>
+              </td>
+            </tr>`;
+        }).join('')}
       </tbody>
-    </table>
-  `;
+    </table>`;
 }
 
-// 5. SETTINGS TAB
-function renderSettingsView(health) {
-  const dbInfo = $('setting-db-info');
-  if (health.mongoConnected) {
-    dbInfo.textContent = '🟢 Connected to MongoDB Atlas Cloud Cluster';
-    dbInfo.style.color = '#10b981';
-  } else if (health.mongoConfigured) {
-    dbInfo.textContent = `🟡 Local Fallback Active (Notice: ${health.mongoError || 'Auth pending'})`;
-    dbInfo.style.color = '#f59e0b';
-  } else {
-    dbInfo.textContent = 'Active: Local Atomic Storage (data.json)';
-    dbInfo.style.color = '#64748b';
+// Pipeline Tracking Modal
+window.openPipelineModal = id => {
+  const j = jobs.find(x => x.id === id);
+  if (!j) return;
+  const p = j.pipeline || {};
+  $('pmJobId').value = j.id;
+  $('pmRevision').value = p.revision || 0;
+  $('pipelineModalSubtitle').textContent = `${j.parsed?.title || 'Position'} · ${j.parsed?.company || 'Company'}`;
+
+  const allowed = j.pipelineAllowedStages || ['Discovered', 'Shortlisted', 'Ready to Apply', 'Applied', 'Follow-up Due', 'Interview', 'Offer', 'Rejected', 'Withdrawn'];
+  $('pmStage').innerHTML = allowed.map(s => `<option value="${escapeHtml(s)}" ${s === p.stage ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('');
+  $('pmAppliedAt').value = p.appliedAt || '';
+  $('pmFollowUpAt').value = p.followUpAt || '';
+  $('pmRecruiterName').value = p.recruiterName || '';
+  $('pmRecruiterEmail').value = p.recruiterEmail || j.recipient || j.parsed?.email || '';
+  $('pmNotes').value = p.notes || '';
+  $('pmError').classList.add('hidden');
+
+  const timeline = (p.timeline || []).slice().reverse().slice(0, 6);
+  $('pmTimelineContainer').innerHTML = timeline.length
+    ? `<strong>Recent Updates</strong><ol>${timeline.map(e => `<li>${escapeHtml(formatDateShort(e.at))} — ${escapeHtml(e.type === 'stage_changed' ? `${e.from} → ${e.to}` : 'Details updated')}</li>`).join('')}</ol>`
+    : '';
+
+  activateDialog('pipelineModal', '#pmStage');
+};
+
+function closePipelineModal() { deactivateDialog('pipelineModal'); }
+$('closePipelineModal')?.addEventListener('click', closePipelineModal);
+$('cancelPipelineModal')?.addEventListener('click', closePipelineModal);
+
+$('pipelineModalForm')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const id = $('pmJobId').value;
+  const btn = $('savePipelineModalBtn');
+  const errBox = $('pmError');
+  errBox.classList.add('hidden');
+
+  const payload = {
+    stage: $('pmStage').value,
+    revision: Number($('pmRevision').value || 0),
+    recruiterName: $('pmRecruiterName').value.trim(),
+    recruiterEmail: $('pmRecruiterEmail').value.trim(),
+    notes: $('pmNotes').value.trim()
+  };
+  if ($('pmAppliedAt').value) payload.appliedAt = $('pmAppliedAt').value;
+  if ($('pmFollowUpAt').value) payload.followUpAt = $('pmFollowUpAt').value;
+
+  btn.disabled = true;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(id)}/pipeline`, { method: 'PATCH', body: JSON.stringify(payload) });
+    closePipelineModal();
+    showToast('Application progress saved.', 'success');
+    await refresh();
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ── 4. Scheduled Emails ──
+function renderScheduledQueue() {
+  const container = $('scheduledList');
+  if (!container) return;
+  if (!scheduledJobs.length) {
+    container.innerHTML = `<div class="empty-state"><span>No scheduled emails in the queue.</span><button type="button" class="btn btn-secondary btn-sm" onclick="switchTab('feed')">Browse Jobs</button></div>`;
+    return;
   }
 
-  const gmailInfo = $('setting-gmail-info');
-  if (health.gmailConfigured) {
-    gmailInfo.textContent = '🟢 Gmail SMTP Authorized & Ready';
-    gmailInfo.style.color = '#10b981';
-  } else {
-    gmailInfo.textContent = '🔴 Gmail Not Configured in .env';
-    gmailInfo.style.color = '#ef4444';
-  }
-
-  const tgInfo = $('setting-telegram-info');
-  if (health.telegramConfigured) {
-    tgInfo.textContent = '🟢 Active Polling @merntech';
-    tgInfo.style.color = '#10b981';
-  } else {
-    tgInfo.textContent = '⚪ Manual Mode Active (Bot Token not set in .env)';
-    tgInfo.style.color = '#64748b';
-  }
-
-  renderProfiles();
+  container.innerHTML = scheduledJobs.map(s => {
+    const p = s.parsed || {};
+    const scheduledDate = new Date(s.scheduledAt);
+    const timeIST = s.scheduledAtIST || toISTDisplay(s.scheduledAt);
+    const countdown = getCountdownString(scheduledDate);
+    return `
+      <div class="list-row">
+        <div class="list-row-info">
+          <div class="list-row-title">${escapeHtml(p.title || 'Application')} · ${escapeHtml(p.company || 'Company')}</div>
+          <div class="list-row-meta">To: ${escapeHtml(s.recipient || 'Recruiter')} · CV: ${escapeHtml(s.selectedResumeFile || 'Resume PDF')} · ${escapeHtml(timeIST)} IST</div>
+          ${s.status === 'Schedule failed' && s.failureReason ? `<div class="inline-notice danger" style="margin-top:6px;">${escapeHtml(s.failureReason)}</div>` : ''}
+        </div>
+        <div class="list-row-right">
+          <span class="badge ${s.status === 'Schedule failed' ? 'badge-danger' : 'badge-accent'}">${escapeHtml(s.status === 'Schedule failed' ? 'Failed' : countdown)}</span>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openEmailModal('${escapeHtml(s.id)}')">Edit</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="cancelSchedule('${escapeHtml(s.id)}')">Cancel</button>
+        </div>
+      </div>`;
+  }).join('');
 }
 
-function formatFileSize(bytes) {
-  if (!bytes || !Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
+// ── 5. CV Profiles ──
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -861,51 +746,58 @@ function setProfileUploadStatus(msg, isError = false) {
   const el = $('profileUploadStatus');
   if (!el) return;
   el.textContent = msg;
-  el.style.color = isError ? '#dc2626' : '#059669';
+  el.style.color = isError ? 'var(--rose)' : 'var(--emerald)';
 }
 
 function renderProfiles() {
-  const profilesContainer = $('profilesListContainer');
-  if (!profilesContainer) return;
-  profilesContainer.innerHTML = profilesList.map(p => {
+  const container = $('profilesListContainer');
+  if (!container) return;
+  if (!profilesList.length) {
+    container.innerHTML = `<div class="empty-state"><span>No CV profiles available. Upload a PDF above to create one.</span></div>`;
+    return;
+  }
+
+  container.innerHTML = profilesList.map(p => {
     const prev = Array.isArray(p.previousVersions) ? p.previousVersions : [];
-    const prevHtml = prev.length ? `
+    const historyHtml = prev.length ? `
       <details class="profile-history">
         <summary>Previous versions (${prev.length})</summary>
         <ul>
           ${prev.map(v => `
             <li>
               <span>${escapeHtml(v.displayName || v.resumeFile)}</span>
-              ${v.uploadedAt ? ` · <small>${escapeHtml(new Date(v.uploadedAt).toLocaleDateString())}</small>` : ''}
+              ${v.uploadedAt ? ` · ${escapeHtml(formatDateShort(v.uploadedAt))}` : ''}
               ${v.fileAvailable ? `
                 <a href="/api/profiles/${encodeURIComponent(p.id)}/pdf?version=${encodeURIComponent(v.resumeFile)}" target="_blank" rel="noopener">View</a>
                 <a href="/api/profiles/${encodeURIComponent(p.id)}/pdf?version=${encodeURIComponent(v.resumeFile)}&download=1">Download</a>
-              ` : ' <small>(file missing)</small>'}
+              ` : ' (unavailable)'}
             </li>`).join('')}
         </ul>
       </details>` : '';
 
     return `
-      <div class="profile-preview-card" data-profile-id="${escapeHtml(p.id)}">
+      <article class="profile-card" data-profile-id="${escapeHtml(p.id)}">
         <div class="profile-card-head">
-          <strong>${escapeHtml(p.name)}</strong>
-          <span class="profile-badge ${p.isCustom ? 'custom' : 'builtin'}">${p.isCustom ? 'Custom' : 'Built-in'}</span>
+          <div class="profile-card-name">${escapeHtml(p.name)}</div>
+          <span class="badge ${p.isCustom ? 'badge-accent' : 'badge-neutral'}">${p.isCustom ? 'Custom' : 'Built-in'}</span>
         </div>
-        <span>PDF: <code>${escapeHtml(p.displayName || 'Not available')}</code>${p.sizeBytes ? ` · ${escapeHtml(formatFileSize(p.sizeBytes))}` : ''}</span>
-        <p>${p.fileAvailable ? 'File available' : 'File unavailable'}${p.updatedAt ? ` · Updated ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}` : ''}</p>
-        <div class="profile-card-actions">
+        <div class="profile-meta-list">
+          <div>File: <code>${escapeHtml(p.displayName || 'Not uploaded')}</code></div>
+          <div>Size: ${escapeHtml(formatFileSize(p.sizeBytes))} · Updated: ${escapeHtml(formatDateShort(p.updatedAt))}</div>
+        </div>
+        <div class="card-actions">
           ${p.fileAvailable ? `
-            <a class="btn-secondary" href="/api/profiles/${encodeURIComponent(p.id)}/pdf" target="_blank" rel="noopener">View CV</a>
-            <a class="btn-secondary" href="/api/profiles/${encodeURIComponent(p.id)}/pdf?download=1">Download CV</a>
+            <a class="btn btn-secondary btn-sm" href="/api/profiles/${encodeURIComponent(p.id)}/pdf" target="_blank" rel="noopener">View CV</a>
+            <a class="btn btn-secondary btn-sm" href="/api/profiles/${encodeURIComponent(p.id)}/pdf?download=1">Download</a>
           ` : ''}
-          <label class="btn-secondary profile-replace-label">
+          <label class="btn btn-secondary btn-sm profile-replace-label">
             Replace PDF
             <input type="file" accept=".pdf,application/pdf" class="hidden-file-input" onchange="window.replaceProfilePdf('${escapeHtml(p.id)}', this)">
           </label>
-          ${p.isCustom ? `<button type="button" class="btn-secondary btn-danger-outline" onclick="window.deleteCustomProfile('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">Delete</button>` : ''}
+          ${p.isCustom ? `<button type="button" class="btn btn-danger btn-sm" onclick="window.deleteCustomProfile('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">Delete</button>` : ''}
         </div>
-        ${prevHtml}
-      </div>`;
+        ${historyHtml}
+      </article>`;
   }).join('');
 }
 
@@ -913,87 +805,103 @@ $('createProfileForm')?.addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('newProfileName')?.value.trim();
   const file = $('newProfilePdf')?.files?.[0];
-  if (!name || name.length < 2) {
-    setProfileUploadStatus('Please enter a profile name (at least 2 characters).', true);
-    return;
-  }
-  if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
-    setProfileUploadStatus('Please choose a .pdf file.', true);
-    return;
-  }
-  if (file.size > 10 * 1024 * 1024) {
-    setProfileUploadStatus('PDF exceeds the 10 MB upload limit.', true);
-    return;
-  }
+  if (!name || name.length < 2) { setProfileUploadStatus('Enter a profile name (at least 2 characters).', true); return; }
+  if (!file || !file.name.toLowerCase().endsWith('.pdf')) { setProfileUploadStatus('Choose a valid .pdf file.', true); return; }
+  if (file.size > 10 * 1024 * 1024) { setProfileUploadStatus('PDF exceeds the 10 MB limit.', true); return; }
+
   const btn = $('createProfileBtn');
-  if (btn) btn.disabled = true;
-  setProfileUploadStatus('Uploading and validating PDF…');
+  btn.disabled = true;
+  setProfileUploadStatus('Uploading PDF…');
   try {
     const dataBase64 = await readFileAsBase64(file);
-    await api('/api/profiles', {
-      method: 'POST',
-      body: JSON.stringify({ name, fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 })
-    });
+    await api('/api/profiles', { method: 'POST', body: JSON.stringify({ name, fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 }) });
     e.target.reset();
-    await loadResource('profiles');
-    setProfileUploadStatus(`Created custom CV profile "${name}".`);
-    if (typeof showToast === 'function') showToast(`Created CV profile "${name}".`, 'success');
+    await refresh();
+    setProfileUploadStatus(`Created "${name}".`);
+    showToast(`CV profile "${name}" created.`, 'success');
   } catch (err) {
-    setProfileUploadStatus(err.message || 'Could not create CV profile.', true);
+    setProfileUploadStatus(err.message || 'Upload failed.', true);
+    showToast(err.message || 'Upload failed.', 'error');
   } finally {
-    if (btn) btn.disabled = false;
+    btn.disabled = false;
   }
 });
 
 window.replaceProfilePdf = async (profileId, input) => {
   const file = input?.files?.[0];
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    setProfileUploadStatus('Only .pdf files are allowed.', true);
-    input.value = '';
-    return;
-  }
-  if (file.size > 10 * 1024 * 1024) {
-    setProfileUploadStatus('PDF exceeds the 10 MB upload limit.', true);
-    input.value = '';
-    return;
-  }
-  setProfileUploadStatus('Replacing PDF and preserving previous version…');
+  if (!file.name.toLowerCase().endsWith('.pdf')) { setProfileUploadStatus('Only .pdf files are allowed.', true); input.value = ''; return; }
+  if (file.size > 10 * 1024 * 1024) { setProfileUploadStatus('PDF exceeds the 10 MB limit.', true); input.value = ''; return; }
+
+  setProfileUploadStatus('Replacing PDF…');
   try {
     const dataBase64 = await readFileAsBase64(file);
-    await api(`/api/profiles/${encodeURIComponent(profileId)}/pdf`, {
-      method: 'POST',
-      body: JSON.stringify({ fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 })
-    });
-    await loadResource('profiles');
-    setProfileUploadStatus('CV PDF updated. Previous version kept for historical applications.');
-    if (typeof showToast === 'function') showToast('CV PDF replaced successfully.', 'success');
+    await api(`/api/profiles/${encodeURIComponent(profileId)}/pdf`, { method: 'POST', body: JSON.stringify({ fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 }) });
+    await refresh();
+    setProfileUploadStatus('PDF updated. Previous version preserved.');
+    showToast('CV PDF replaced.', 'success');
   } catch (err) {
-    setProfileUploadStatus(err.message || 'Could not replace PDF.', true);
+    setProfileUploadStatus(err.message || 'Replacement failed.', true);
+    showToast(err.message || 'Replacement failed.', 'error');
   } finally {
     input.value = '';
   }
 };
 
 window.deleteCustomProfile = async (profileId, name) => {
-  if (!window.confirm(`Delete custom CV profile "${name}"? Sent or scheduled applications using it cannot be deleted.`)) return;
+  const confirmed = await showConfirmDialog({
+    title: `Delete "${name}"?`,
+    message: 'Remove this custom CV profile from active matching?',
+    detail: 'Profiles used by sent or scheduled applications cannot be deleted.',
+    confirmText: 'Delete Profile',
+    isDanger: true
+  });
+  if (!confirmed) return;
+
   try {
     await api(`/api/profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
-    await loadResource('profiles');
-    setProfileUploadStatus(`Deleted custom CV profile "${name}".`);
-    if (typeof showToast === 'function') showToast(`Deleted "${name}".`, 'success');
+    await refresh();
+    setProfileUploadStatus(`Deleted "${name}".`);
+    showToast(`Deleted "${name}".`, 'success');
   } catch (err) {
-    setProfileUploadStatus(err.message || 'Could not delete CV profile.', true);
-    if (typeof showToast === 'function') showToast(err.message, 'error');
+    setProfileUploadStatus(err.message || 'Could not delete profile.', true);
+    showToast(err.message, 'error');
   }
 };
 
-// VALIDATION & PREVIEW HANDLERS
+// ── 6. Settings ──
+function renderSettingsView(health) {
+  const gmail = $('setting-gmail-info');
+  if (gmail) {
+    gmail.textContent = health.gmailConfigured ? 'Connected' : 'Not configured';
+    gmail.style.color = health.gmailConfigured ? 'var(--emerald)' : 'var(--rose)';
+  }
+  const tg = $('setting-telegram-info');
+  if (tg) {
+    tg.textContent = health.telegramConfigured ? 'Connected' : 'Manual mode';
+    tg.style.color = health.telegramConfigured ? 'var(--emerald)' : 'var(--text-secondary)';
+  }
+  const db = $('setting-db-info');
+  if (db) {
+    db.textContent = health.mongoConnected ? 'Cloud storage connected' : 'Local storage active';
+    db.style.color = health.mongoConnected ? 'var(--emerald)' : 'var(--text-secondary)';
+  }
+}
+
+function renderSettingsError() {
+  ['setting-gmail-info', 'setting-telegram-info', 'setting-db-info'].forEach(id => {
+    const el = $(id);
+    if (el) { el.textContent = 'Unavailable — retry'; el.style.color = 'var(--amber)'; }
+  });
+}
+
+// ── 7. Discover Jobs (Extraction & Validation) ──
 let currentValidationResult = null;
 let extractionVersion = 0;
 let extractionTimer;
 let cachedSourceUrl = '';
 let cachedSourcePromise;
+
 function jobSourceFor(url) {
   if (!url) return Promise.resolve({ status: 'Using pasted description.' });
   if (url !== cachedSourceUrl) {
@@ -1002,14 +910,15 @@ function jobSourceFor(url) {
   }
   return cachedSourcePromise;
 }
+
 async function previewJobExtraction() {
   const version = ++extractionVersion;
   const text = $('jobText').value.trim();
   const url = $('sourceUrl').value.trim();
   const status = $('extractionStatus');
   const preview = $('extractionPreview');
-  if (!text && !url) { status.textContent = 'Paste a description to preview extracted details.'; preview.classList.add('hidden'); return; }
-  status.textContent = url ? 'Reading public page and extracting pasted details…' : 'Extracting job details…';
+  if (!text && !url) { status.textContent = 'Paste a job description to preview extracted fields.'; preview.classList.add('hidden'); return; }
+  status.textContent = url ? 'Reading page and extracting details…' : 'Extracting details…';
   const source = await jobSourceFor(url);
   if (version !== extractionVersion) return;
   try {
@@ -1017,45 +926,41 @@ async function previewJobExtraction() {
     if (version !== extractionVersion) return;
     const p = result.parsed || {};
     const d = p.details || {};
-    const rows = [['Job title', p.title], ['Company', p.company], ['Recruiter', d.recruiterName], ['Email', p.email],
-      ['Location', p.location], ['Work mode', d.workMode], ['Experience', p.experience], ['Required skills', p.requiredSkills],
-      ['Preferred skills', p.preferredSkills], ['Responsibilities', d.responsibilities], ['Education', d.education],
-      ['Languages', d.categories?.languages], ['Frameworks and libraries', d.categories?.frameworks],
-      ['Databases', d.categories?.databases], ['Cloud and deployment', d.categories?.cloud],
-      ['Domain keywords', d.domainKeywords], ['Application instructions', d.instructions]];
-    preview.innerHTML = rows.map(([label, value]) => `<div class="validation-param"><div class="validation-param-label">${escapeHtml(label)}</div><div class="validation-param-val">${escapeHtml(Array.isArray(value) ? value.join(' · ') || 'Not specified' : value || 'Not specified')}</div></div>`).join('');
+    const rows = [
+      ['Job Title', p.title], ['Company', p.company], ['Location', p.location], ['Work Mode', d.workMode],
+      ['Experience', p.experience], ['Contact Email', p.email], ['Required Skills', p.requiredSkills], ['Preferred Skills', p.preferredSkills]
+    ];
+    preview.innerHTML = rows.map(([label, val]) => `<div class="detail-item"><span class="detail-label">${escapeHtml(label)}</span><span class="detail-value">${escapeHtml(Array.isArray(val) ? val.join(', ') || 'Not specified' : val || 'Not specified')}</span></div>`).join('');
     preview.classList.remove('hidden');
-    status.textContent = [source.status, 'Extraction ready.', ...(result.warnings || [])].join(' ');
-  } catch (err) { if (version === extractionVersion) status.textContent = `Could not preview details. ${err.message}`; }
+    status.textContent = 'Preview ready.';
+  } catch (err) {
+    if (version === extractionVersion) status.textContent = `Could not preview details: ${err.message}`;
+  }
 }
-for (const id of ['jobText', 'sourceUrl']) $(id)?.addEventListener('input', () => {
-  ++extractionVersion;
-  clearTimeout(extractionTimer);
-  extractionTimer = setTimeout(previewJobExtraction, 500);
-});
+
+for (const id of ['jobText', 'sourceUrl']) {
+  $(id)?.addEventListener('input', () => {
+    ++extractionVersion;
+    clearTimeout(extractionTimer);
+    extractionTimer = setTimeout(previewJobExtraction, 500);
+  });
+}
 
 $('validateBtn')?.addEventListener('click', async () => {
   const errBox = $('quickError');
   errBox.classList.add('hidden');
-  errBox.textContent = '';
-
   const text = $('jobText').value.trim();
   if (!text || text.length < 15) {
-    errBox.textContent = 'Please paste a job description first (minimum 35 characters).';
+    errBox.textContent = 'Paste a complete job description before validating.';
     errBox.classList.remove('hidden');
     return;
   }
-
-  $('validateBtn').disabled = true;
-  $('validateBtn').innerHTML = '<span>Validating...</span>';
-
+  const btn = $('validateBtn');
+  btn.disabled = true;
+  btn.textContent = 'Validating…';
   try {
     const source = await jobSourceFor($('sourceUrl').value.trim());
-    const res = await api('/api/validate', {
-      method: 'POST',
-      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' })
-    });
-
+    const res = await api('/api/validate', { method: 'POST', body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' }) });
     currentValidationResult = { text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '', ...res };
     renderValidationPreview(res);
   } catch (err) {
@@ -1063,160 +968,104 @@ $('validateBtn')?.addEventListener('click', async () => {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
   } finally {
-    $('validateBtn').disabled = false;
-    $('validateBtn').innerHTML = '<span>🔍 Validate & Review</span>';
+    btn.disabled = false;
+    btn.textContent = 'Validate & Review';
   }
 });
 
 function renderValidationPreview(val) {
   const p = val.parsed || {};
-  const box = $('validationPreview');
-  box.classList.remove('hidden');
+  $('validationPreview').classList.remove('hidden');
+  $('valParamTitle').textContent = p.title || 'Not detected';
+  $('valParamCompany').textContent = p.company || 'Not detected';
+  $('valParamExp').textContent = p.experience || 'Not stated';
+  $('valParamContact').textContent = p.email || (p.url ? 'Link only' : 'Not found');
+  $('valParamLoc').textContent = p.location || 'Not stated';
+  const top = val.ranking?.[0];
+  $('valParamLevel').textContent = top?.seniorityLevel || 'Mid-level';
+  $('valParamEligibility').textContent = top?.isEligible === false ? 'Not eligible' : 'Eligible';
+  $('valParamMatch').textContent = top ? `${top.name} (${top.score}%)` : '—';
+  $('validationQualityBadge').textContent = `Quality: ${val.checks?.qualityScore || 0}%`;
 
-  $('valParamTitle').textContent = p.title || '(Title not detected)';
-  $('valParamCompany').textContent = p.company || '(Company not detected)';
-  $('valParamExp').textContent = p.experience || '(Exp not stated)';
-  $('valParamContact').textContent = p.email || (p.url ? 'Link only' : '(No contact/link)');
-  $('valParamLoc').textContent = p.location || '(Location not stated)';
-  
-  const topProfile = val.ranking?.[0];
-  const seniority = topProfile?.seniorityLevel || 'Mid-level';
-  const isEligible = topProfile ? topProfile.isEligible : true;
+  const reqSkills = (p.requiredSkills || []).map(s => `<span class="skill-pill matched">${escapeHtml(s)}</span>`).join('');
+  const prefSkills = (p.preferredSkills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join('');
+  $('valSkillsContainer').innerHTML = (reqSkills || prefSkills) ? `${reqSkills}${prefSkills}` : '';
 
-  if ($('valParamLevel')) {
-    $('valParamLevel').textContent = seniority;
-    $('valParamLevel').style.color = (seniority === 'Intern' || seniority === 'Fresher' || seniority === 'Senior')
-      ? '#ef4444' : '#10b981';
-  }
-
-  if ($('valParamEligibility')) {
-    $('valParamEligibility').textContent = isEligible ? '✅ Eligible' : '❌ Not Eligible (Do Not Apply)';
-    $('valParamEligibility').style.color = isEligible ? '#10b981' : '#ef4444';
-  }
-
-  $('valParamMatch').textContent = topProfile
-    ? `${topProfile.name} (${topProfile.score}% · ${topProfile.recommendation})`
-    : '—';
-
-  $('validationQualityBadge').textContent = `Quality: ${val.checks?.qualityScore || 50}%`;
-
-  const skillsContainer = $('valSkillsContainer');
-  const reqSkills = (p.requiredSkills || []).map(s => `<span class="skill-pill required-matched">Req: ${escapeHtml(s)}</span>`).join(' ');
-  const prefSkills = (p.preferredSkills || []).map(s => `<span class="skill-pill preferred-matched">Pref: ${escapeHtml(s)}</span>`).join(' ');
-  const genSkills = (p.skills || []).map(s => `<span class="skill-pill">${escapeHtml(s)}</span>`).join(' ');
-  skillsContainer.innerHTML = (reqSkills || prefSkills) ? `${reqSkills} ${prefSkills}` : genSkills || '<span style="color:var(--text-muted); font-size:12px;">No skills detected</span>';
-
-  const warningsList = $('valWarningsList');
-  if (val.warnings && val.warnings.length) {
-    warningsList.classList.remove('hidden');
-    warningsList.innerHTML = val.warnings.map(w => `<div class="warning-item">⚠️ ${escapeHtml(w)}</div>`).join('');
-  } else {
-    warningsList.classList.add('hidden');
-    warningsList.innerHTML = '';
-  }
-
-  $('valSuccessBanner').classList.toggle('hidden', Boolean(val.warnings && val.warnings.length));
+  const warnings = val.warnings || [];
+  $('valSuccessBanner').classList.toggle('hidden', warnings.length > 0);
+  const wBox = $('valWarningsList');
+  wBox.classList.toggle('hidden', !warnings.length);
+  wBox.innerHTML = warnings.map(w => `<div>${escapeHtml(w)}</div>`).join('');
 }
 
-$('closeValidationBtn')?.addEventListener('click', () => {
-  $('validationPreview').classList.add('hidden');
-});
+$('closeValidationBtn')?.addEventListener('click', () => $('validationPreview').classList.add('hidden'));
 $('discardValidationBtn')?.addEventListener('click', () => {
   $('validationPreview').classList.add('hidden');
+  $('extractionPreview').classList.add('hidden');
   $('jobText').value = '';
   $('sourceUrl').value = '';
 });
 
 $('approveValidationBtn')?.addEventListener('click', async () => {
   if (!currentValidationResult) return;
-  $('approveValidationBtn').disabled = true;
+  const btn = $('approveValidationBtn');
+  btn.disabled = true;
   try {
-    const job = await api('/api/analyze', {
-      method: 'POST',
-      body: JSON.stringify({
-        text: currentValidationResult.text,
-        sourceUrl: currentValidationResult.sourceUrl,
-        sourceText: currentValidationResult.sourceText
-      })
-    });
+    const job = await api('/api/analyze', { method: 'POST', body: JSON.stringify({ text: currentValidationResult.text, sourceUrl: currentValidationResult.sourceUrl, sourceText: currentValidationResult.sourceText }) });
     $('validationPreview').classList.add('hidden');
+    $('extractionPreview').classList.add('hidden');
     $('jobText').value = '';
     $('sourceUrl').value = '';
     await refresh();
-    showToast('Job approved and added to your pipeline.', 'success');
+    showToast('Job added to your workspace.', 'success');
     openEmailModal(job.id);
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    $('approveValidationBtn').disabled = false;
+    btn.disabled = false;
   }
 });
 
-// QUICK ANALYZE HANDLER (Direct Save & Email)
-$('analyzeBtn').addEventListener('click', async () => {
+$('analyzeBtn')?.addEventListener('click', async () => {
   const errBox = $('quickError');
   errBox.classList.add('hidden');
-  errBox.textContent = '';
-
   const text = $('jobText').value.trim();
-  if (text.length < 10) {
-    errBox.textContent = 'Please paste the job posting details first.';
-    errBox.classList.remove('hidden');
-    return;
-  }
-
-  $('analyzeBtn').disabled = true;
-  $('analyzeBtn').innerHTML = '<span>Validating & Saving...</span>';
-
+  if (text.length < 10) { errBox.textContent = 'Paste a job description first.'; errBox.classList.remove('hidden'); return; }
+  const btn = $('analyzeBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
   try {
     const source = await jobSourceFor($('sourceUrl').value.trim());
-    const job = await api('/api/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' })
-    });
+    const job = await api('/api/analyze', { method: 'POST', body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' }) });
     $('jobText').value = '';
     $('sourceUrl').value = '';
+    $('extractionPreview').classList.add('hidden');
     await refresh();
-
-    if (job.duplicate) {
-      showToast('This job is already in your pipeline.', 'warning');
-    } else {
-      showToast('Job parsed & added to your pipeline.', 'success');
-    }
+    showToast(job.duplicate ? 'This job already exists in your workspace.' : 'Job saved and ranked.', job.duplicate ? 'warning' : 'success');
     openEmailModal(job.id);
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
   } finally {
-    $('analyzeBtn').disabled = false;
-    $('analyzeBtn').innerHTML = '<span>⚡ Direct Save & Email</span>';
+    btn.disabled = false;
+    btn.textContent = 'Save & Prepare Email';
   }
 });
 
-// SEARCH & FILTERS
-$('jobSearch')?.addEventListener('input', renderJobFeed);
-$('statusFilter')?.addEventListener('change', renderJobFeed);
-$('sortFilter')?.addEventListener('change', renderJobFeed);
-$('refreshBtn')?.addEventListener('click', refresh);
-
-// EMAIL MODAL LOGIC
+// ── 8. Email Modal & Scheduling ──
 let draftGeneration = 0;
 let draftProfileId = '';
 let draftBaseline = '';
 let draftHasSavedContent = false;
 function draftContents() { return JSON.stringify(['emailSubject', 'emailBody', 'coverLetter'].map(id => $(id).value)); }
+
 window.openEmailModal = async id => {
   const j = jobs.find(x => x.id === id);
   if (!j) return;
   currentJobId = id;
-
   const p = j.parsed || {};
-  $('modalJobSubtitle').textContent = `${p.title || 'Position'} @ ${p.company || 'Company'} · Source: ${j.source}`;
-
-  $('profileSelect').innerHTML = profilesList.map(pr => `
-    <option value="${pr.id}" ${pr.id === j.selectedProfileId ? 'selected' : ''}>${escapeHtml(pr.name)}${pr.id === j.recommendedProfileId ? ' · Recommended' : ''}</option>
-  `).join('');
-
+  $('modalJobSubtitle').textContent = `${p.title || 'Position'} · ${p.company || 'Company'}`;
+  $('profileSelect').innerHTML = profilesList.map(pr => `<option value="${escapeHtml(pr.id)}" ${pr.id === j.selectedProfileId ? 'selected' : ''}>${escapeHtml(pr.name)}${pr.id === j.recommendedProfileId ? ' (Recommended)' : ''}</option>`).join('');
   $('toEmail').value = j.recipient || p.email || '';
   $('emailSubject').value = j.emailDraft?.subject || '';
   $('emailBody').value = j.emailDraft?.body || '';
@@ -1224,27 +1073,22 @@ window.openEmailModal = async id => {
   draftProfileId = $('profileSelect').value;
   draftBaseline = draftContents();
   draftHasSavedContent = Boolean(j.emailDraft?.subject || j.emailDraft?.body || j.emailDraft?.coverLetter);
-
   setAttachmentLabel();
   $('modalError').classList.add('hidden');
 
-  // Reset to Send Now mode by default unless already scheduled
   if (j.status === 'Scheduled' && j.scheduledAt) {
     setSendMode('schedule');
     $('scheduleDateTime').value = formatDateTimeLocal(new Date(j.scheduledAt));
   } else {
     setSendMode('now');
-    // Pre-populate datetime picker with Tomorrow 9:30 AM
     $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning());
   }
-
   activateDialog('modal', '#toEmail');
   if (!j.emailDraft?.subject && !j.emailDraft?.body) await generateDraft(id, $('profileSelect').value);
 };
 
 function setAttachmentLabel() {
-  const selId = $('profileSelect').value;
-  const match = profilesList.find(p => p.id === selId);
+  const match = profilesList.find(p => p.id === $('profileSelect').value);
   $('attachmentName').textContent = match?.displayName || 'Resume PDF';
 }
 
@@ -1253,10 +1097,7 @@ async function generateDraft(jobId, targetId) {
   const fields = ['emailSubject', 'emailBody', 'coverLetter', 'actionBtn', 'saveDraftBtn'];
   fields.forEach(id => { $(id).disabled = true; });
   try {
-    const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/generate-email`, {
-      method: 'POST',
-      body: JSON.stringify({ profileId: targetId })
-    });
+    const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/generate-email`, { method: 'POST', body: JSON.stringify({ profileId: targetId }) });
     if (generation !== draftGeneration || currentJobId !== jobId) return;
     $('emailSubject').value = res.subject || '';
     $('emailBody').value = res.body || '';
@@ -1265,221 +1106,118 @@ async function generateDraft(jobId, targetId) {
     draftBaseline = draftContents();
     return true;
   } catch (err) {
-    if (generation === draftGeneration) {
-      showToast(`Could not generate draft. ${err.message}`, 'error');
-    }
+    if (generation === draftGeneration) showToast(`Could not generate draft: ${err.message}`, 'error');
     return false;
   } finally {
     if (generation === draftGeneration) fields.forEach(id => { $(id).disabled = false; });
   }
 }
 
-$('profileSelect').addEventListener('change', async () => {
+$('profileSelect')?.addEventListener('change', async () => {
   const selected = $('profileSelect').value;
-  if ((draftHasSavedContent || draftContents() !== draftBaseline) && !window.confirm('Replace your current draft with a draft for this CV?')) {
-    $('profileSelect').value = draftProfileId;
-    return;
+  if ((draftHasSavedContent || draftContents() !== draftBaseline)) {
+    const ok = await showConfirmDialog({ title: 'Replace draft?', message: 'Generate a new draft using the selected CV profile?', confirmText: 'Replace', isDanger: false });
+    if (!ok) { $('profileSelect').value = draftProfileId; return; }
   }
   setAttachmentLabel();
   if (currentJobId && !(await generateDraft(currentJobId, selected))) { $('profileSelect').value = draftProfileId; setAttachmentLabel(); }
 });
+
 $('regenerateDraftBtn')?.addEventListener('click', async () => {
   if (!currentJobId) return;
-  if ((draftHasSavedContent || draftContents() !== draftBaseline) && !window.confirm('Replace your current draft with a new generated draft?')) return;
+  if ((draftHasSavedContent || draftContents() !== draftBaseline)) {
+    const ok = await showConfirmDialog({ title: 'Regenerate draft?', message: 'Replace your current text with a freshly generated draft?', confirmText: 'Regenerate', isDanger: false });
+    if (!ok) return;
+  }
   await generateDraft(currentJobId, $('profileSelect').value);
 });
 
-$('saveDraftBtn').addEventListener('click', async () => {
+$('saveDraftBtn')?.addEventListener('click', async () => {
   if (!currentJobId) return;
   $('saveDraftBtn').disabled = true;
   try {
-    const saved = await api(`/api/jobs/${encodeURIComponent(currentJobId)}/email`, { method: 'POST', body: JSON.stringify({
-      profileId: $('profileSelect').value, to: $('toEmail').value.trim(), subject: $('emailSubject').value,
-      body: $('emailBody').value, coverLetter: $('coverLetter').value
-    }) });
-    const index = jobs.findIndex(j => j.id === currentJobId);
-    if (index >= 0) jobs[index] = { ...jobs[index], ...saved };
+    const saved = await api(`/api/jobs/${encodeURIComponent(currentJobId)}/email`, {
+      method: 'POST',
+      body: JSON.stringify({ profileId: $('profileSelect').value, to: $('toEmail').value.trim(), subject: $('emailSubject').value, body: $('emailBody').value, coverLetter: $('coverLetter').value })
+    });
+    const idx = jobs.findIndex(j => j.id === currentJobId);
+    if (idx >= 0) jobs[idx] = { ...jobs[idx], ...saved };
     draftBaseline = draftContents();
     draftHasSavedContent = true;
-    showToast('Application draft saved.', 'success');
-  } catch (err) { showToast(err.message, 'error'); }
-  finally { $('saveDraftBtn').disabled = false; }
+    showToast('Draft saved.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    $('saveDraftBtn').disabled = false;
+  }
 });
 
-// Scheduling Mode Toggle
 function setSendMode(mode) {
   sendMode = mode;
   $('btn-mode-now').classList.toggle('active', mode === 'now');
   $('btn-mode-schedule').classList.toggle('active', mode === 'schedule');
   $('scheduleOptionsContainer').classList.toggle('hidden', mode === 'now');
-
-  if (mode === 'now') {
-    $('actionBtnText').textContent = 'Send Email with Gmail';
-  } else {
-    const dateVal = $('scheduleDateTime').value;
-    const formatted = dateVal ? new Date(dateVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Future Time';
-    $('actionBtnText').textContent = `Schedule Email (${formatted})`;
-  }
+  $('actionBtnText').textContent = mode === 'now' ? 'Send Email' : 'Schedule Email';
 }
+$('btn-mode-now')?.addEventListener('click', () => setSendMode('now'));
+$('btn-mode-schedule')?.addEventListener('click', () => setSendMode('schedule'));
 
-$('btn-mode-now').addEventListener('click', () => setSendMode('now'));
-$('btn-mode-schedule').addEventListener('click', () => setSendMode('schedule'));
-
-$('scheduleDateTime').addEventListener('change', () => {
-  if (sendMode === 'schedule') {
-    const dateVal = $('scheduleDateTime').value;
-    const formatted = dateVal ? new Date(dateVal).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Future Time';
-    $('actionBtnText').textContent = `Schedule Email (${formatted})`;
-  }
-});
-
-// Quick Chips for Time Selection
-function getTomorrowMorning() {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 30, 0, 0);
-  return d;
-}
-
-function getTomorrowMidday() {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(14, 0, 0, 0);
-  return d;
-}
-
-function getInTwoHours() {
-  const d = new Date();
-  d.setHours(d.getHours() + 2);
-  return d;
-}
-
+function getTomorrowMorning() { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 30, 0, 0); return d; }
+function getTomorrowMidday() { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(14, 0, 0, 0); return d; }
+function getInTwoHours() { const d = new Date(); d.setHours(d.getHours() + 2); return d; }
 function formatDateTimeLocal(date) {
   const pad = n => String(n).padStart(2, '0');
-  const yyyy = date.getFullYear();
-  const mm = pad(date.getMonth() + 1);
-  const dd = pad(date.getDate());
-  const hh = pad(date.getHours());
-  const min = pad(date.getMinutes());
-  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+$('chip-tomorrow-morning')?.addEventListener('click', () => { $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning()); setSendMode('schedule'); });
+$('chip-tomorrow-midday')?.addEventListener('click', () => { $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMidday()); setSendMode('schedule'); });
+$('chip-in-two-hours')?.addEventListener('click', () => { $('scheduleDateTime').value = formatDateTimeLocal(getInTwoHours()); setSendMode('schedule'); });
 
-$('chip-tomorrow-morning').addEventListener('click', () => {
-  $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMorning());
-  setSendMode('schedule');
-});
-
-$('chip-tomorrow-midday').addEventListener('click', () => {
-  $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMidday());
-  setSendMode('schedule');
-});
-
-$('chip-in-two-hours').addEventListener('click', () => {
-  $('scheduleDateTime').value = formatDateTimeLocal(getInTwoHours());
-  setSendMode('schedule');
-});
-
-// Modal Actions: Submit (Send Now or Schedule)
-$('actionBtn').addEventListener('click', async () => {
+$('actionBtn')?.addEventListener('click', async () => {
   const errBox = $('modalError');
   errBox.classList.add('hidden');
-  errBox.textContent = '';
-
   const to = $('toEmail').value.trim();
   const subject = $('emailSubject').value.trim();
   const body = $('emailBody').value;
   const profileId = $('profileSelect').value;
 
   if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-    const valMsg = 'Please enter a valid recruiter email address.';
-    errBox.textContent = valMsg;
+    errBox.textContent = 'Enter a valid recipient email address.';
     errBox.classList.remove('hidden');
-    showToast(valMsg, 'warning');
     return;
   }
 
   $('actionBtn').disabled = true;
-
   try {
     if (sendMode === 'now') {
-      $('actionBtnText').textContent = 'Sending with Gmail...';
-      await api(`/api/jobs/${currentJobId}/send`, {
-        method: 'POST',
-        body: JSON.stringify({ to, subject, body, profileId })
-      });
+      $('actionBtnText').textContent = 'Sending…';
+      await api(`/api/jobs/${currentJobId}/send`, { method: 'POST', body: JSON.stringify({ to, subject, body, profileId }) });
       closeModal();
       await refresh();
-      showToast('Email accepted by the provider. Inbox delivery is not confirmed.', 'success');
+      showToast('Email accepted by mail server.', 'success');
     } else {
-      $('actionBtnText').textContent = 'Queuing Schedule...';
       const scheduledAt = new Date($('scheduleDateTime').value);
-      if (isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) {
-        throw new Error('Please select a valid future date and time for scheduling.');
-      }
-      await api(`/api/jobs/${currentJobId}/schedule`, {
-        method: 'POST',
-        body: JSON.stringify({ to, subject, body, profileId, scheduledAt: scheduledAt.toISOString() })
-      });
+      if (isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) throw new Error('Choose a future date and time.');
+      $('actionBtnText').textContent = 'Scheduling…';
+      await api(`/api/jobs/${currentJobId}/schedule`, { method: 'POST', body: JSON.stringify({ to, subject, body, profileId, scheduledAt: scheduledAt.toISOString() }) });
       closeModal();
       await refresh();
-      showToast(`Email scheduled successfully for ${formatScheduleToastDate(scheduledAt)}.`, 'success');
+      showToast('Email scheduled.', 'success');
     }
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
-    showToast(sendMode === 'schedule' ? 'The email could not be scheduled. Review the message and try again.' : 'The email could not be sent. Check the error details and email configuration.', 'error');
   } finally {
     $('actionBtn').disabled = false;
     setSendMode(sendMode);
   }
 });
 
-function closeModal() {
-  deactivateDialog('modal');
-}
+function closeModal() { deactivateDialog('modal'); }
+$('closeModal')?.addEventListener('click', closeModal);
+$('cancelSend')?.addEventListener('click', closeModal);
 
-$('closeModal').addEventListener('click', closeModal);
-$('cancelSend').addEventListener('click', closeModal);
-
-// Helper Actions
-window.updateJobStatus = async (id, status) => {
-  try {
-    await api(`/api/jobs/${id}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status })
-    });
-    await refresh();
-    showToast(`Job status updated to "${status}".`, 'info');
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-};
-
-window.cancelSchedule = async id => {
-  const j = jobs.find(x => x.id === id);
-  const title = j?.parsed?.title || 'this position';
-
-  const confirmed = await showConfirmDialog({
-    title: 'Cancel Scheduled Email?',
-    message: `Are you sure you want to cancel the scheduled email for "${title}"?`,
-    detail: 'The job status will revert to "Saved" so you can review or dispatch it later.',
-    confirmText: 'Yes, Cancel Schedule',
-    cancelText: 'Keep Scheduled',
-    isDanger: false
-  });
-
-  if (!confirmed) return;
-
-  try {
-    await api(`/api/jobs/${id}/cancel-schedule`, { method: 'POST' });
-    showToast('Scheduled email cancelled.', 'info');
-    await refresh();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-};
-
-// EDIT MODAL ACTIONS
+// ── 9. Edit, Status, Cancel, Delete, Reconcile ──
 window.openEditModal = id => {
   const j = jobs.find(x => x.id === id);
   if (!j) return;
@@ -1495,33 +1233,29 @@ window.openEditModal = id => {
   $('editModalError').classList.add('hidden');
   activateDialog('editModal', '#editTitle');
 };
-
-function closeEditModal() {
-  deactivateDialog('editModal');
-}
-
+function closeEditModal() { deactivateDialog('editModal'); }
 $('closeEditModal')?.addEventListener('click', closeEditModal);
 $('cancelEdit')?.addEventListener('click', closeEditModal);
 
 $('saveEditBtn')?.addEventListener('click', async () => {
   const id = $('editJobId').value;
-  const title = $('editTitle').value.trim();
-  const company = $('editCompany').value.trim();
-  const location = $('editLocation').value.trim();
-  const experience = $('editExperience').value.trim();
-  const email = $('editEmail').value.trim();
-  const url = $('editUrl').value.trim();
-  const skills = $('editSkills').value.split(',').map(s => s.trim()).filter(Boolean);
-
   $('saveEditBtn').disabled = true;
   try {
     await api(`/api/jobs/${id}`, {
       method: 'PUT',
-      body: JSON.stringify({ title, company, location, experience, email, url, skills })
+      body: JSON.stringify({
+        title: $('editTitle').value.trim(),
+        company: $('editCompany').value.trim(),
+        location: $('editLocation').value.trim(),
+        experience: $('editExperience').value.trim(),
+        email: $('editEmail').value.trim(),
+        url: $('editUrl').value.trim(),
+        skills: $('editSkills').value.split(',').map(s => s.trim()).filter(Boolean)
+      })
     });
     closeEditModal();
     await refresh();
-    showToast('Job details updated & match recalculated.', 'success');
+    showToast('Job updated and match recalculated.', 'success');
   } catch (err) {
     $('editModalError').textContent = err.message;
     $('editModalError').classList.remove('hidden');
@@ -1530,75 +1264,417 @@ $('saveEditBtn')?.addEventListener('click', async () => {
   }
 });
 
-// DELETE JOB ACTION (Professional Confirmation Dialog)
+window.updateJobStatus = async (id, status) => {
+  try {
+    await api(`/api/jobs/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+    await refresh();
+    showToast(`Status updated to ${status}.`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
+window.cancelSchedule = async id => {
+  const j = jobs.find(x => x.id === id);
+  const confirmed = await showConfirmDialog({
+    title: 'Cancel scheduled email?',
+    message: `Cancel dispatch for "${j?.parsed?.title || 'this application'}"?`,
+    detail: 'The job will return to Saved so you can send it later.',
+    confirmText: 'Cancel Schedule',
+    isDanger: true
+  });
+  if (!confirmed) return;
+  try {
+    await api(`/api/jobs/${id}/cancel-schedule`, { method: 'POST' });
+    showToast('Scheduled email cancelled.', 'info');
+    await refresh();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+};
+
 window.deleteJob = async id => {
   const j = jobs.find(x => x.id === id);
   if (j && (j.status === 'Email sent' || j.sentAt)) {
-    showToast('Sent applications cannot be deleted from the job pipeline.', 'warning');
+    showToast('Sent applications cannot be deleted.', 'warning');
     return;
   }
-
-  const title = j?.parsed?.title || 'this job';
-  const isScheduled = j?.status === 'Scheduled';
-
   const confirmed = await showConfirmDialog({
-    title: `Delete "${title}"?`,
-    message: `Are you sure you want to permanently delete "${title}"?`,
-    detail: isScheduled
-      ? '⚠️ Warning: This job has a pending email scheduled. Deleting this job will immediately cancel the scheduled dispatch.'
-      : 'This will remove the job from your MongoDB pipeline. This action cannot be undone.',
+    title: `Delete "${j?.parsed?.title || 'this job'}"?`,
+    message: 'This removes the job permanently from your workspace.',
+    detail: j?.status === 'Scheduled' ? 'Its pending scheduled email will also be cancelled.' : '',
     confirmText: 'Delete Job',
-    cancelText: 'Cancel',
     isDanger: true
   });
-
   if (!confirmed) return;
-
   try {
     await api(`/api/jobs/${id}`, { method: 'DELETE' });
-    showToast(`"${title}" was permanently deleted.`, 'success');
+    showToast('Job deleted.', 'success');
     await refresh();
   } catch (err) {
-    if (err.message && err.message.includes('Sent applications cannot be deleted')) {
-      showToast('Sent applications cannot be deleted from the job pipeline.', 'warning');
-    } else {
-      showToast(`Failed to delete: ${err.message}`, 'error');
-    }
+    showToast(err.message, 'error');
   }
 };
 
-// RECONCILE AMBIGUOUS JOB (Audit Log Action)
 window.reconcileJob = async (id, action) => {
   try {
-    const res = await api('/api/scheduler/reconcile', {
-      method: 'POST',
-      body: JSON.stringify({ jobId: id, action })
-    });
-    showToast(res.message || 'Application reconciled successfully.', 'success');
+    const res = await api('/api/scheduler/reconcile', { method: 'POST', body: JSON.stringify({ jobId: id, action }) });
+    showToast(res.message || 'Status updated.', 'success');
     await refresh();
   } catch (err) {
-    showToast(`Reconciliation error: ${err.message}`, 'error');
+    showToast(err.message, 'error');
   }
 };
 
-// COPY JOB LINK
-window.copyJobLink = async (url) => {
-  if (!url) {
-    showToast('No job link available to copy.', 'warning');
+// ── JF-122: Reusable Server-Side Pagination, Filters & URL State Sync ──
+const paginationState = {
+  feed: { page: 1, limit: 10, search: '', recommendation: 'all', profile: 'all', location: '', experience: '', status: 'all', sort: 'latest' },
+  applications: { page: 1, limit: 10, search: '', stage: 'all', sort: 'latest' },
+  scheduled: { page: 1, limit: 10, search: '', sort: 'soonest' }
+};
+
+const paginationSeq = { feed: 0, applications: 0, scheduled: 0 };
+
+function renderPaginationBar(containerId, meta, onNavigate) {
+  const el = $(containerId);
+  if (!el) return;
+  if (!meta || meta.total === 0) {
+    el.innerHTML = meta ? `<div class="pagination-left"><span>Showing 0–0 of 0</span></div>` : '';
     return;
   }
-  try {
-    await navigator.clipboard.writeText(url);
-    showToast('Job link copied to clipboard.', 'success');
-  } catch {
-    showToast('Could not copy to clipboard automatically. Please copy manually: ' + url, 'info', 6000);
+
+  el.innerHTML = `
+    <div class="pagination-left">
+      <span>Showing <strong>${meta.from}–${meta.to}</strong> of <strong>${meta.total}</strong></span>
+      <label class="pagination-size">
+        <span>Per page</span>
+        <select data-limit-select>
+          ${[10, 20, 50].map(n => `<option value="${n}" ${meta.limit === n ? 'selected' : ''}>${n}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <div class="pagination-controls" role="navigation" aria-label="Pagination">
+      <button type="button" class="btn btn-secondary btn-sm" data-page-btn="1" ${!meta.hasPrev ? 'disabled' : ''}>First</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-page-btn="${Math.max(1, meta.page - 1)}" ${!meta.hasPrev ? 'disabled' : ''}>Prev</button>
+      <span class="pagination-page-indicator">Page ${meta.page} of ${meta.totalPages}</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-page-btn="${Math.min(meta.totalPages, meta.page + 1)}" ${!meta.hasNext ? 'disabled' : ''}>Next</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-page-btn="${meta.totalPages}" ${!meta.hasNext ? 'disabled' : ''}>Last</button>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-page-btn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      onNavigate({ page: Number(btn.dataset.pageBtn) });
+    });
+  });
+  el.querySelector('[data-limit-select]')?.addEventListener('change', e => {
+    onNavigate({ page: 1, limit: Number(e.target.value) });
+  });
+}
+
+function syncUrlFromState(tab) {
+  const params = new URLSearchParams();
+  params.set('tab', tab);
+  const st = paginationState[tab];
+  if (st) {
+    Object.entries(st).forEach(([k, v]) => {
+      if (v !== '' && v !== 'all' && !(k === 'page' && v === 1) && !(k === 'limit' && v === 10)) {
+        params.set(k, String(v));
+      }
+    });
   }
+  const nextUrl = `${window.location.pathname}?${params.toString()}`;
+  if (window.location.search !== `?${params.toString()}`) {
+    window.history.pushState({ tab, state: st ? { ...st } : null }, '', nextUrl);
+  }
+}
+
+function readStateFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab') || 'dashboard';
+  const safeLimit = v => ([10, 20, 50].includes(Number(v)) ? Number(v) : 10);
+  const safePage = v => (Number.parseInt(v, 10) >= 1 ? Number.parseInt(v, 10) : 1);
+
+  if (tab === 'feed') {
+    const s = paginationState.feed;
+    s.page = safePage(params.get('page'));
+    s.limit = safeLimit(params.get('limit'));
+    s.search = params.get('search') || '';
+    s.recommendation = params.get('recommendation') || 'all';
+    s.profile = params.get('profile') || 'all';
+    s.location = params.get('location') || '';
+    s.experience = params.get('experience') || '';
+    s.status = params.get('status') || 'all';
+    s.sort = params.get('sort') || 'latest';
+    if ($('jobSearch')) $('jobSearch').value = s.search;
+    if ($('recFilter')) $('recFilter').value = s.recommendation;
+    if ($('profileFilter')) $('profileFilter').value = s.profile;
+    if ($('locationFilter')) $('locationFilter').value = s.location;
+    if ($('experienceFilter')) $('experienceFilter').value = s.experience;
+    if ($('statusFilter')) $('statusFilter').value = s.status;
+    if ($('sortFilter')) $('sortFilter').value = s.sort;
+  } else if (tab === 'applications') {
+    const s = paginationState.applications;
+    s.page = safePage(params.get('page'));
+    s.limit = safeLimit(params.get('limit'));
+    s.search = params.get('search') || '';
+    s.stage = params.get('stage') || 'all';
+    s.sort = params.get('sort') || 'latest';
+    activeStageFilter = s.stage;
+    if ($('appsSearch')) $('appsSearch').value = s.search;
+    if ($('appsSort')) $('appsSort').value = s.sort;
+    document.querySelectorAll('#stageFilterRow .chip').forEach(c => c.classList.toggle('active', c.dataset.stageFilter === s.stage));
+  } else if (tab === 'scheduled') {
+    const s = paginationState.scheduled;
+    s.page = safePage(params.get('page'));
+    s.limit = safeLimit(params.get('limit'));
+    s.search = params.get('search') || '';
+    s.sort = params.get('sort') || 'soonest';
+    if ($('scheduledSearch')) $('scheduledSearch').value = s.search;
+    if ($('scheduledSort')) $('scheduledSort').value = s.sort;
+  }
+  return tab;
+}
+
+function populateProfileFilterOptions() {
+  const select = $('profileFilter');
+  if (!select) return;
+  const current = paginationState.feed.profile || 'all';
+  select.innerHTML = `<option value="all">All Profiles</option>` +
+    profilesList.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === current ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
+}
+
+async function loadJobsPage(patch = {}, pushHistory = true) {
+  Object.assign(paginationState.feed, patch);
+  const st = paginationState.feed;
+  const seq = ++paginationSeq.feed;
+  if (pushHistory && currentTab === 'feed') syncUrlFromState('feed');
+
+  const container = $('jobsFeedContainer');
+  if (container) { container.setAttribute('aria-busy', 'true'); renderSkeletons('jobsFeedContainer', 'card', 3); }
+
+  const qs = new URLSearchParams({
+    paginated: '1', page: String(st.page), limit: String(st.limit), sort: st.sort
+  });
+  if (st.search) qs.set('search', st.search);
+  if (st.recommendation !== 'all') qs.set('recommendation', st.recommendation);
+  if (st.profile !== 'all') qs.set('profile', st.profile);
+  if (st.location) qs.set('location', st.location);
+  if (st.experience) qs.set('experience', st.experience);
+  if (st.status !== 'all') qs.set('status', st.status);
+
+  try {
+    const res = await api(`/api/jobs?${qs.toString()}`, { signal: AbortSignal.timeout(15000) });
+    if (seq !== paginationSeq.feed) return;
+    const items = Array.isArray(res) ? res : (res.items || []);
+    const meta = res.pagination || { page: 1, limit: st.limit, total: items.length, totalPages: 1, hasPrev: false, hasNext: false, from: items.length ? 1 : 0, to: items.length };
+    st.page = meta.page;
+
+    const prevJobs = jobs;
+    jobs = items;
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state"><span>No jobs match your current filters.</span><button type="button" class="btn btn-secondary btn-sm" onclick="resetJobFilters()">Clear filters</button></div>`;
+    } else {
+      const savedSearch = $('jobSearch')?.value;
+      const savedRec = $('recFilter')?.value;
+      const savedStatus = $('statusFilter')?.value;
+      if ($('jobSearch')) $('jobSearch').value = '';
+      if ($('recFilter')) $('recFilter').value = 'all';
+      if ($('statusFilter')) $('statusFilter').value = 'all';
+      renderJobFeed();
+      if ($('jobSearch')) $('jobSearch').value = savedSearch || '';
+      if ($('recFilter')) $('recFilter').value = savedRec || 'all';
+      if ($('statusFilter')) $('statusFilter').value = savedStatus || 'all';
+    }
+    if (!prevJobs.length) jobs = items;
+    renderPaginationBar('jobsPagination', meta, next => loadJobsPage(next));
+  } catch (err) {
+    if (seq !== paginationSeq.feed) return;
+    sectionError('jobsFeedContainer', `Could not load jobs. ${err.message}`);
+    renderPaginationBar('jobsPagination', null, () => {});
+  } finally {
+    if (seq === paginationSeq.feed) container?.setAttribute('aria-busy', 'false');
+  }
+}
+
+async function loadApplicationsPage(patch = {}, pushHistory = true) {
+  Object.assign(paginationState.applications, patch);
+  const st = paginationState.applications;
+  const seq = ++paginationSeq.applications;
+  if (pushHistory && currentTab === 'applications') syncUrlFromState('applications');
+
+  const container = $('applicationsTableContainer');
+  if (container) { container.setAttribute('aria-busy', 'true'); renderSkeletons('applicationsTableContainer', 'row', 4); }
+
+  const qs = new URLSearchParams({
+    paginated: '1', page: String(st.page), limit: String(st.limit), sort: st.sort
+  });
+  if (st.search) qs.set('search', st.search);
+  if (st.stage !== 'all') qs.set('stage', st.stage);
+
+  try {
+    const res = await api(`/api/jobs?${qs.toString()}`, { signal: AbortSignal.timeout(15000) });
+    if (seq !== paginationSeq.applications) return;
+    const items = Array.isArray(res) ? res : (res.items || []);
+    const meta = res.pagination || { page: 1, limit: st.limit, total: items.length, totalPages: 1, hasPrev: false, hasNext: false, from: items.length ? 1 : 0, to: items.length };
+    st.page = meta.page;
+
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state"><span>No applications match this filter.</span></div>`;
+    } else {
+      container.innerHTML = `
+        <table class="apps-table">
+          <thead>
+            <tr>
+              <th>Company</th>
+              <th>Position</th>
+              <th>Application Date</th>
+              <th>Selected CV</th>
+              <th>Status</th>
+              <th>Next Follow-up</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(j => {
+              const p = j.parsed || {};
+              const stage = mapPipelineDisplayStage(j) || j.status || 'Saved';
+              const isSent = j.status === 'Email sent' || Boolean(j.sentAt);
+              const appDate = j.pipeline?.appliedAt || j.sentAt || j.scheduledAt || j.createdAt;
+              return `
+                <tr>
+                  <td data-label="Company"><strong>${escapeHtml(p.company || 'Not specified')}</strong></td>
+                  <td data-label="Position">${escapeHtml(p.title || 'Untitled Position')}</td>
+                  <td data-label="Date">${escapeHtml(formatDateShort(appDate))}</td>
+                  <td data-label="Selected CV">${escapeHtml(profileNameById(j.selectedProfileId))}</td>
+                  <td data-label="Status"><span class="badge ${stageBadgeClass(stage)}">${escapeHtml(stage)}</span></td>
+                  <td data-label="Follow-up">${escapeHtml(j.pipeline?.followUpAt || '—')}</td>
+                  <td data-label="Actions">
+                    <div class="card-actions">
+                      <button type="button" class="btn btn-secondary btn-sm" onclick="openPipelineModal('${escapeHtml(j.id)}')">Update</button>
+                      ${!isSent ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openEmailModal('${escapeHtml(j.id)}')">Email</button>` : `<span class="badge badge-neutral">Protected</span>`}
+                    </div>
+                  </td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`;
+    }
+    renderPaginationBar('appsPagination', meta, next => loadApplicationsPage(next));
+  } catch (err) {
+    if (seq !== paginationSeq.applications) return;
+    sectionError('applicationsTableContainer', `Could not load applications. ${err.message}`);
+    renderPaginationBar('appsPagination', null, () => {});
+  } finally {
+    if (seq === paginationSeq.applications) container?.setAttribute('aria-busy', 'false');
+  }
+}
+
+async function loadScheduledPage(patch = {}, pushHistory = true) {
+  Object.assign(paginationState.scheduled, patch);
+  const st = paginationState.scheduled;
+  const seq = ++paginationSeq.scheduled;
+  if (pushHistory && currentTab === 'scheduled') syncUrlFromState('scheduled');
+
+  const container = $('scheduledList');
+  if (container) { container.setAttribute('aria-busy', 'true'); renderSkeletons('scheduledList', 'row', 3); }
+
+  const qs = new URLSearchParams({
+    paginated: '1', page: String(st.page), limit: String(st.limit), sort: st.sort
+  });
+  if (st.search) qs.set('search', st.search);
+
+  try {
+    const res = await api(`/api/scheduled?${qs.toString()}`, { signal: AbortSignal.timeout(15000) });
+    if (seq !== paginationSeq.scheduled) return;
+    const items = Array.isArray(res) ? res : (res.items || []);
+    const meta = res.pagination || { page: 1, limit: st.limit, total: items.length, totalPages: 1, hasPrev: false, hasNext: false, from: items.length ? 1 : 0, to: items.length };
+    st.page = meta.page;
+
+    scheduledJobs = items;
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state"><span>No scheduled emails match your filter.</span></div>`;
+    } else {
+      renderScheduledQueue();
+    }
+    renderPaginationBar('scheduledPagination', meta, next => loadScheduledPage(next));
+  } catch (err) {
+    if (seq !== paginationSeq.scheduled) return;
+    sectionError('scheduledList', `Could not load scheduled emails. ${err.message}`);
+    renderPaginationBar('scheduledPagination', null, () => {});
+  } finally {
+    if (seq === paginationSeq.scheduled) container?.setAttribute('aria-busy', 'false');
+  }
+}
+
+window.resetJobFilters = () => {
+  if ($('jobSearch')) $('jobSearch').value = '';
+  if ($('recFilter')) $('recFilter').value = 'all';
+  if ($('profileFilter')) $('profileFilter').value = 'all';
+  if ($('locationFilter')) $('locationFilter').value = '';
+  if ($('experienceFilter')) $('experienceFilter').value = '';
+  if ($('statusFilter')) $('statusFilter').value = 'all';
+  if ($('sortFilter')) $('sortFilter').value = 'latest';
+  loadJobsPage({ page: 1, search: '', recommendation: 'all', profile: 'all', location: '', experience: '', status: 'all', sort: 'latest' });
 };
 
-// Initial Load
-refresh();
+let feedSearchTimer;
+for (const id of ['jobSearch', 'locationFilter', 'experienceFilter']) {
+  $(id)?.addEventListener('input', () => {
+    clearTimeout(feedSearchTimer);
+    feedSearchTimer = setTimeout(() => {
+      loadJobsPage({
+        page: 1,
+        search: $('jobSearch')?.value.trim() || '',
+        location: $('locationFilter')?.value.trim() || '',
+        experience: $('experienceFilter')?.value.trim() || ''
+      });
+    }, 250);
+  });
+}
+for (const [id, key] of [['recFilter', 'recommendation'], ['profileFilter', 'profile'], ['statusFilter', 'status'], ['sortFilter', 'sort']]) {
+  $(id)?.addEventListener('change', () => loadJobsPage({ page: 1, [key]: $(id).value }));
+}
 
-// Periodic live countdown updater (every 30s)
-setInterval(() => {
-  if (currentTab === 'scheduled') renderScheduledQueue();
-}, 30000);
+let appsSearchTimer;
+$('appsSearch')?.addEventListener('input', () => {
+  clearTimeout(appsSearchTimer);
+  appsSearchTimer = setTimeout(() => loadApplicationsPage({ page: 1, search: $('appsSearch').value.trim() }), 250);
+});
+$('appsSort')?.addEventListener('change', () => loadApplicationsPage({ page: 1, sort: $('appsSort').value }));
+$('stageFilterRow')?.addEventListener('click', e => {
+  const chip = e.target.closest('[data-stage-filter]');
+  if (!chip) return;
+  loadApplicationsPage({ page: 1, stage: chip.dataset.stageFilter });
+});
+
+let schedSearchTimer;
+$('scheduledSearch')?.addEventListener('input', () => {
+  clearTimeout(schedSearchTimer);
+  schedSearchTimer = setTimeout(() => loadScheduledPage({ page: 1, search: $('scheduledSearch').value.trim() }), 250);
+});
+$('scheduledSort')?.addEventListener('change', () => loadScheduledPage({ page: 1, sort: $('scheduledSort').value }));
+
+const _origSwitchTab = window.switchTab;
+window.switchTab = tabId => {
+  _origSwitchTab(tabId);
+  populateProfileFilterOptions();
+  syncUrlFromState(tabId);
+  if (tabId === 'feed') loadJobsPage({}, false);
+  if (tabId === 'applications') loadApplicationsPage({}, false);
+  if (tabId === 'scheduled') loadScheduledPage({}, false);
+};
+
+window.addEventListener('popstate', () => {
+  const tab = readStateFromUrl();
+  _origSwitchTab(tab);
+  if (tab === 'feed') loadJobsPage({}, false);
+  if (tab === 'applications') loadApplicationsPage({}, false);
+  if (tab === 'scheduled') loadScheduledPage({}, false);
+});
+
+// Initial load
+const initialTab = readStateFromUrl();
+if (initialTab !== 'dashboard') window.switchTab(initialTab);
+refresh().then(() => populateProfileFilterOptions());

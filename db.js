@@ -4,6 +4,14 @@ const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
 const { resolveDuplicateFingerprints } = require('./migrations/resolve-duplicate-fingerprints');
+const {
+  escapeRegex,
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSort,
+  matchesJobFilters,
+  compareJobs
+} = require('./pagination');
 
 const ROOT = __dirname;
 const DATA_FILE = process.env.NODE_ENV === 'test' && process.env.JOBFLOW_TEST_DATA_FILE
@@ -103,6 +111,11 @@ const ApplicationSchema = new mongoose.Schema({
   sentAt: { type: Date, default: Date.now },
   messageId: String
 }, { timestamps: true, autoIndex: false });
+JobSchema.index({ isTelegramConfig: 1, createdAt: -1, jobId: 1 });
+JobSchema.index({ isTelegramConfig: 1, status: 1, createdAt: -1, jobId: 1 });
+JobSchema.index({ isTelegramConfig: 1, 'parsed.company': 1, createdAt: -1, jobId: 1 });
+JobSchema.index({ status: 1, scheduledAt: 1, jobId: 1 });
+ApplicationSchema.index({ sentAt: -1, appId: 1 });
 
 const EmailAttemptSchema = new mongoose.Schema({
   recordId: { type: String, required: true, unique: true, index: true, default: () => crypto.randomUUID() },
@@ -729,10 +742,200 @@ const db = {
 
   async getScheduledJobs() {
     if (isMongoConnected) {
-      const list = await Job.find({ status: 'Scheduled' }).sort({ scheduledAt: 1 }).lean();
+      const list = await Job.find({ status: 'Scheduled' }).sort({ scheduledAt: 1, jobId: 1 }).lean();
       return list.map(j => withISTFields({ ...j, id: j.jobId }));
     }
     return readLocalData().jobs.filter(j => j.status === 'Scheduled').map(withISTFields);
+  },
+
+  async queryJobsPaginated(query = {}) {
+    const { page, limit } = parsePaginationParams(query);
+    const filters = {
+      search: String(query.search || '').trim(),
+      recommendation: String(query.recommendation || 'all').trim(),
+      profile: String(query.profile || 'all').trim(),
+      location: String(query.location || 'all').trim(),
+      experience: String(query.experience || 'all').trim(),
+      status: String(query.status || 'all').trim(),
+      stage: String(query.stage || 'all').trim()
+    };
+    const sortMode = normalizeSort(query.sort);
+
+    if (isMongoConnected) {
+      const mongoFilter = { isTelegramConfig: { $ne: true } };
+      const andClauses = [];
+
+      if (filters.search) {
+        const rx = new RegExp(escapeRegex(filters.search), 'i');
+        andClauses.push({ $or: [{ 'parsed.title': rx }, { 'parsed.company': rx }, { 'parsed.location': rx }] });
+      }
+      if (filters.status && filters.status !== 'all') {
+        mongoFilter.status = filters.status;
+      }
+      if (filters.location && filters.location !== 'all') {
+        mongoFilter['parsed.location'] = new RegExp(escapeRegex(filters.location), 'i');
+      }
+      if (filters.experience && filters.experience !== 'all') {
+        mongoFilter['parsed.experience'] = new RegExp(escapeRegex(filters.experience), 'i');
+      }
+      if (filters.recommendation && filters.recommendation !== 'all') {
+        mongoFilter['ranking.0.recommendation'] = filters.recommendation;
+      }
+      if (filters.profile && filters.profile !== 'all') {
+        const exactSkill = new RegExp(`^${escapeRegex(filters.profile)}$`, 'i');
+        andClauses.push({
+          $or: [
+            { selectedProfileId: filters.profile },
+            { recommendedProfileId: filters.profile },
+            { 'parsed.skills': exactSkill }
+          ]
+        });
+      }
+      if (filters.stage && filters.stage !== 'all') {
+        if (filters.stage === 'Offer') {
+          mongoFilter['pipeline.stage'] = 'Offer';
+        } else if (filters.stage === 'Interview') {
+          mongoFilter['pipeline.stage'] = 'Interview';
+        } else if (filters.stage === 'Rejected') {
+          mongoFilter['pipeline.stage'] = { $in: ['Rejected', 'Withdrawn'] };
+        } else if (filters.stage === 'Email sent') {
+          andClauses.push({ $or: [{ status: 'Email sent' }, { sentAt: { $ne: null } }, { 'pipeline.stage': { $in: ['Applied', 'Follow-up Due'] } }] });
+        } else if (filters.stage === 'Scheduled') {
+          mongoFilter.status = 'Scheduled';
+        } else if (filters.stage === 'Saved') {
+          andClauses.push({ $or: [{ status: 'Saved' }, { 'pipeline.stage': { $in: ['Shortlisted', 'Ready to Apply'] } }] });
+        }
+      }
+      if (andClauses.length) mongoFilter.$and = andClauses;
+
+      const sortSpec = sortMode === 'score'
+        ? { 'ranking.0.score': -1, createdAt: -1, jobId: 1 }
+        : sortMode === 'company'
+        ? { 'parsed.company': 1, createdAt: -1, jobId: 1 }
+        : { createdAt: -1, jobId: 1 };
+
+      const total = await Job.countDocuments(mongoFilter);
+      const meta = buildPaginationMeta({ page, limit, total });
+      const docs = await Job.find(mongoFilter).sort(sortSpec).skip(meta.skip).limit(meta.limit).lean();
+      return {
+        items: docs.map(j => withISTFields({ ...j, id: j.jobId })),
+        pagination: {
+          page: meta.page, limit: meta.limit, total: meta.total,
+          totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+          from: meta.from, to: meta.to
+        }
+      };
+    }
+
+    const all = readLocalData().jobs || [];
+    const filtered = all.filter(j => matchesJobFilters(j, filters)).sort(compareJobs(sortMode));
+    const meta = buildPaginationMeta({ page, limit, total: filtered.length });
+    return {
+      items: filtered.slice(meta.skip, meta.skip + meta.limit).map(withISTFields),
+      pagination: {
+        page: meta.page, limit: meta.limit, total: meta.total,
+        totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+        from: meta.from, to: meta.to
+      }
+    };
+  },
+
+  async queryScheduledJobsPaginated(query = {}) {
+    const { page, limit } = parsePaginationParams(query);
+    const search = String(query.search || '').trim();
+    const sortDir = String(query.sort || 'soonest').toLowerCase() === 'latest' ? -1 : 1;
+
+    if (isMongoConnected) {
+      const mongoFilter = { status: 'Scheduled' };
+      if (search) {
+        const rx = new RegExp(escapeRegex(search), 'i');
+        mongoFilter.$or = [{ 'parsed.title': rx }, { 'parsed.company': rx }, { recipient: rx }];
+      }
+      const total = await Job.countDocuments(mongoFilter);
+      const meta = buildPaginationMeta({ page, limit, total });
+      const docs = await Job.find(mongoFilter).sort({ scheduledAt: sortDir, jobId: 1 }).skip(meta.skip).limit(meta.limit).lean();
+      return {
+        items: docs.map(j => withISTFields({ ...j, id: j.jobId })),
+        pagination: {
+          page: meta.page, limit: meta.limit, total: meta.total,
+          totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+          from: meta.from, to: meta.to
+        }
+      };
+    }
+
+    let list = (readLocalData().jobs || []).filter(j => j.status === 'Scheduled');
+    if (search) {
+      const q = search.toLowerCase();
+      list = list.filter(j => `${j.parsed?.title || ''} ${j.parsed?.company || ''} ${j.recipient || ''}`.toLowerCase().includes(q));
+    }
+    list.sort((a, b) => {
+      const diff = (new Date(a.scheduledAt || 0).getTime() - new Date(b.scheduledAt || 0).getTime()) * sortDir;
+      return diff !== 0 ? diff : String(a.id || a.jobId || '').localeCompare(String(b.id || b.jobId || ''));
+    });
+    const meta = buildPaginationMeta({ page, limit, total: list.length });
+    return {
+      items: list.slice(meta.skip, meta.skip + meta.limit).map(withISTFields),
+      pagination: {
+        page: meta.page, limit: meta.limit, total: meta.total,
+        totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+        from: meta.from, to: meta.to
+      }
+    };
+  },
+
+  async queryApplicationsPaginated(query = {}) {
+    const { page, limit } = parsePaginationParams(query);
+    const search = String(query.search || '').trim();
+    const profile = String(query.profile || 'all').trim();
+    const sortDir = String(query.sort || 'latest').toLowerCase() === 'company' ? 'company' : 'latest';
+
+    if (isMongoConnected) {
+      const mongoFilter = {};
+      if (search) {
+        const rx = new RegExp(escapeRegex(search), 'i');
+        mongoFilter.$or = [{ title: rx }, { company: rx }, { recipient: rx }];
+      }
+      if (profile && profile !== 'all') {
+        mongoFilter.profileId = profile;
+      }
+      const sortSpec = sortDir === 'company' ? { company: 1, sentAt: -1, appId: 1 } : { sentAt: -1, appId: 1 };
+      const total = await Application.countDocuments(mongoFilter);
+      const meta = buildPaginationMeta({ page, limit, total });
+      const docs = await Application.find(mongoFilter).sort(sortSpec).skip(meta.skip).limit(meta.limit).lean();
+      return {
+        items: docs,
+        pagination: {
+          page: meta.page, limit: meta.limit, total: meta.total,
+          totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+          from: meta.from, to: meta.to
+        }
+      };
+    }
+
+    let list = [...(readLocalData().applications || [])];
+    if (search) {
+      const q = search.toLowerCase();
+      list = list.filter(a => `${a.title || ''} ${a.company || ''} ${a.recipient || ''}`.toLowerCase().includes(q));
+    }
+    if (profile && profile !== 'all') {
+      list = list.filter(a => a.profileId === profile);
+    }
+    list.sort((a, b) => {
+      let diff = 0;
+      if (sortDir === 'company') diff = String(a.company || '').localeCompare(String(b.company || ''), undefined, { sensitivity: 'base' });
+      else diff = new Date(b.sentAt || 0).getTime() - new Date(a.sentAt || 0).getTime();
+      return diff !== 0 ? diff : String(a.appId || '').localeCompare(String(b.appId || ''));
+    });
+    const meta = buildPaginationMeta({ page, limit, total: list.length });
+    return {
+      items: list.slice(meta.skip, meta.skip + meta.limit),
+      pagination: {
+        page: meta.page, limit: meta.limit, total: meta.total,
+        totalPages: meta.totalPages, hasPrev: meta.hasPrev, hasNext: meta.hasNext,
+        from: meta.from, to: meta.to
+      }
+    };
   },
 
   async getDueScheduledJobs() {

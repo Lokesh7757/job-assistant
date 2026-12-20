@@ -18,6 +18,7 @@ const {
   storePdfSafely
 } = require('./cvStorage');
 const pdfUploadJson = express.json({ limit: '15mb' });
+const { hasPaginationQuery } = require('./pagination');
 let smtpTransportFactory = options => nodemailer.createTransport(options);
 const DEFAULT_MAX_CONFIRMED_RETRIES = 2;
 
@@ -984,9 +985,19 @@ app.delete('/api/profiles/:id', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.get('/api/jobs', async (_req, res) => {
+app.get('/api/jobs', async (req, res) => {
   try {
     const refresh = await refreshSavedRankings(db);
+    if (hasPaginationQuery(req.query)) {
+      const result = await db.queryJobsPaginated(req.query);
+      return res.json({
+        items: result.items.map(job => {
+          const pipeline = getPipeline(job);
+          return { ...job, rankingRefreshPending: Boolean(refresh.pending), pipeline, pipelineAllowedStages: [pipeline.stage, ...TRANSITIONS[pipeline.stage]] };
+        }),
+        pagination: result.pagination
+      });
+    }
     const jobs = await db.getAllJobs();
     res.json(jobs.map(job => {
       const pipeline = getPipeline(job);
@@ -1013,8 +1024,11 @@ app.patch('/api/jobs/:id/pipeline', async (req, res) => {
   }
 });
 
-app.get('/api/scheduled', async (_req, res) => {
+app.get('/api/scheduled', async (req, res) => {
   try {
+    if (hasPaginationQuery(req.query)) {
+      return res.json(await db.queryScheduledJobsPaginated(req.query));
+    }
     const list = await db.getScheduledJobs();
     res.json(list);
   } catch (e) {
@@ -1237,8 +1251,11 @@ app.post('/api/jobs/:id/cancel-schedule', async (req, res) => {
   }
 });
 
-app.get('/api/applications', async (_req, res) => {
+app.get('/api/applications', async (req, res) => {
   try {
+    if (hasPaginationQuery(req.query)) {
+      return res.json(await db.queryApplicationsPaginated(req.query));
+    }
     const apps = await db.getAllApplications();
     res.json(apps);
   } catch (e) {

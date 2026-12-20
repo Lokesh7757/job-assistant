@@ -3,487 +3,506 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>JobFlow Assistant – Developer Job Tracker & Email Dispatcher</title>
+  <title>JobFlow Assistant — Job Application Workspace</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="app-layout">
-    <!-- Mobile Sidebar Backdrop Overlay -->
     <div id="sidebarOverlay" class="sidebar-overlay"></div>
 
-    <!-- Left Navigation Sidebar -->
-    <aside class="app-sidebar" id="appSidebar">
+    <!-- Sidebar Navigation -->
+    <aside class="app-sidebar" id="appSidebar" aria-label="Primary navigation">
       <div class="sidebar-header">
         <div class="brand">
-          <div class="brand-icon">⚡</div>
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          </div>
           <div class="brand-text">
-            <div class="brand-title">JobFlow <span class="brand-badge">Pro</span></div>
-            <div class="brand-sub" id="applicantDisplay">Applicant Assistant</div>
+            <div class="brand-title">JobFlow</div>
+            <div class="brand-sub" id="applicantDisplay">Application Workspace</div>
           </div>
         </div>
-        <button class="sidebar-close-btn" id="sidebarCloseBtn" aria-label="Close navigation" aria-expanded="false">✕</button>
+        <button class="sidebar-close-btn" id="sidebarCloseBtn" type="button" aria-label="Close navigation" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
 
-      <div class="sidebar-nav-container">
-        <div class="nav-section-title">PIPELINE</div>
-        <nav class="sidebar-nav" aria-label="Pipeline">
-          <button class="nav-tab active" data-tab="dashboard" aria-current="page" aria-controls="view-dashboard">
-            <span class="tab-icon">📊</span>
-            <span class="tab-text">Dashboard</span>
-          </button>
-          <button class="nav-tab" type="button" onclick="openDiscover()"><span class="tab-icon">🔎</span><span class="tab-text">Discover Jobs</span></button>
-          <button class="nav-tab" data-tab="feed" aria-controls="view-feed">
-            <span class="tab-icon">📋</span>
-            <span class="tab-text">Job Feed</span>
-            <span class="counter-badge" id="badge-jobs">0</span>
-          </button>
-          <button class="nav-tab" data-tab="pipeline" aria-controls="view-pipeline"><span class="tab-icon">🗂️</span><span class="tab-text">Job Pipeline</span></button>
-          <button class="nav-tab" data-tab="scheduled" aria-controls="view-scheduled">
-            <span class="tab-icon">⏰</span>
-            <span class="tab-text">Scheduled</span>
-            <span class="counter-badge scheduled-badge" id="badge-scheduled">0</span>
-          </button>
-          <button class="nav-tab" data-tab="applications" aria-controls="view-applications">
-            <span class="tab-icon">📬</span>
-            <span class="tab-text">Application History</span>
-            <span class="counter-badge" id="badge-apps">0</span>
-          </button>
-        </nav>
+      <nav class="sidebar-nav" aria-label="Main menu">
+        <button class="nav-tab active" type="button" data-tab="dashboard" aria-current="page" aria-controls="view-dashboard">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="tab-text">Dashboard</span>
+        </button>
 
-        <div class="nav-section-title" style="margin-top:10px;">MANAGEMENT</div>
-        <nav class="sidebar-nav" aria-label="Management">
-          <button class="nav-tab" type="button" onclick="openProfiles()"><span class="tab-icon">📄</span><span class="tab-text">CV Profiles</span></button>
-          <button class="nav-tab" data-tab="settings" aria-controls="view-settings">
-            <span class="tab-icon">⚙️</span>
-            <span class="tab-text">Settings & CVs</span>
-          </button>
-        </nav>
-      </div>
+        <button class="nav-tab" type="button" data-tab="discover" aria-controls="view-discover">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6M8 11h6"/></svg>
+          <span class="tab-text">Discover Jobs</span>
+        </button>
+
+        <button class="nav-tab" type="button" data-tab="feed" aria-controls="view-feed">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h10M7 17h6"/></svg>
+          <span class="tab-text">All Jobs</span>
+          <span class="counter-badge" id="badge-jobs">0</span>
+        </button>
+
+        <button class="nav-tab" type="button" data-tab="applications" aria-controls="view-applications">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span class="tab-text">Applications</span>
+          <span class="counter-badge" id="badge-apps">0</span>
+        </button>
+
+        <button class="nav-tab" type="button" data-tab="scheduled" aria-controls="view-scheduled">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span class="tab-text">Scheduled Emails</span>
+          <span class="counter-badge" id="badge-scheduled">0</span>
+        </button>
+
+        <div class="nav-divider"></div>
+
+        <button class="nav-tab" type="button" data-tab="profiles" aria-controls="view-profiles">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+          <span class="tab-text">CV Profiles</span>
+        </button>
+
+        <button class="nav-tab" type="button" data-tab="settings" aria-controls="view-settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.66.09 1.24.54 1.51 1.15.1.24.15.5.15.77v.16c0 .27-.05.53-.15.77"/></svg>
+          <span class="tab-text">Settings</span>
+        </button>
+      </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-status-block">
-          <div class="status-pill" id="gmailStatus">
-            <span class="dot"></span> <span>Gmail</span>
-          </div>
-          <div class="status-pill" id="dbStatus">
-            <span class="dot"></span> <span>Database</span>
-          </div>
-        </div>
-
         <div class="user-profile-badge">
-          <div class="user-avatar" id="userAvatar">LK</div>
+          <div class="user-avatar" id="userAvatar">JF</div>
           <div class="user-meta">
-            <div class="user-name" id="sidebarUserName">Lokesh Khankari</div>
-            <div class="user-role">Software Developer</div>
+            <div class="user-name" id="sidebarUserName">Workspace User</div>
+            <div class="user-role">Job Seeker</div>
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- Main Content Wrapper -->
+    <!-- Main Content Area -->
     <div class="app-main-wrapper">
-      <!-- Top Bar Header -->
       <header class="top-bar">
         <div class="top-bar-left">
-          <button class="sidebar-toggle-btn" id="sidebarToggleBtn" aria-label="Open navigation" aria-controls="appSidebar" aria-expanded="false">
-            <span>☰</span>
+          <button class="sidebar-toggle-btn" id="sidebarToggleBtn" type="button" aria-label="Open navigation" aria-controls="appSidebar" aria-expanded="false">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
           </button>
-          <div class="breadcrumb-container">
-            <span class="breadcrumb-root">JobFlow</span>
-            <span class="breadcrumb-sep">/</span>
-            <span class="breadcrumb-current" id="currentViewTitle">Dashboard</span>
+          <div class="page-header-inline">
+            <h1 class="page-title" id="currentViewTitle">Dashboard</h1>
           </div>
         </div>
 
         <div class="top-bar-right">
-          <button class="btn-secondary btn-sm" aria-label="Refresh data" onclick="refresh()">↻ <span class="topbar-button-label">Refresh</span></button>
-          <button class="btn-primary btn-sm" onclick="switchTab('dashboard'); document.getElementById('jobText')?.focus();">+ Add Job</button>
+          <button class="btn btn-secondary btn-sm" id="topbarRefreshBtn" type="button" aria-label="Refresh workspace">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+            <span class="topbar-button-label">Refresh</span>
+          </button>
+          <button class="btn btn-primary btn-sm" type="button" onclick="openDiscover()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Add Job</span>
+          </button>
         </div>
       </header>
 
-      <main class="main-content" id="mainContent" tabindex="-1" aria-busy="false">
-    <div id="refreshNotice" class="app-notice hidden" role="alert"></div>
-    <!-- VIEW 1: DASHBOARD -->
-    <section id="view-dashboard" class="tab-view active">
-      <!-- KPI Stats Row -->
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-header">
-            <span class="stat-label">Total Jobs Found</span>
-            <span class="stat-icon">💼</span>
-          </div>
-          <div class="stat-value" id="stat-total-jobs">0</div>
-          <div class="stat-sub">From Telegram & Manual input</div>
-        </div>
-
-        <div class="stat-card highlight-emerald">
-          <div class="stat-header">
-            <span class="stat-label">Applications</span>
-            <span class="stat-icon">🚀</span>
-          </div>
-          <div class="stat-value" id="stat-sent-apps">0</div>
-          <div class="stat-sub">Confirmed in the pipeline</div>
-        </div>
-
-        <div class="stat-card highlight-indigo">
-          <div class="stat-header">
-            <span class="stat-label">Scheduled in Queue</span>
-            <span class="stat-icon">⏰</span>
-          </div>
-          <div class="stat-value" id="stat-scheduled-apps">0</div>
-          <div class="stat-sub">Automated future dispatch</div>
-        </div>
-
-        <div class="stat-card">
-          <div class="stat-header">
-            <span class="stat-label">Top Profile Match</span>
-            <span class="stat-icon">🎯</span>
-          </div>
-          <div class="stat-value" id="stat-top-match">0%</div>
-          <div class="stat-sub">Highest profile score</div>
-        </div>
-        <div class="stat-card"><div class="stat-label">Suitable Jobs</div><div class="stat-value" id="stat-suitable">0</div><div class="stat-sub">Eligible recommendations</div></div>
-        <div class="stat-card"><div class="stat-label">Shortlisted</div><div class="stat-value" id="stat-shortlisted">0</div><div class="stat-sub">Current shortlist</div></div>
-        <div class="stat-card"><div class="stat-label">Interviews</div><div class="stat-value" id="stat-interviews">0</div><div class="stat-sub">Recorded in pipeline</div></div>
-        <div class="stat-card"><div class="stat-label">Offers</div><div class="stat-value" id="stat-offers">0</div><div class="stat-sub">Recorded in pipeline</div></div>
-      </div>
-
-      <div class="panel dashboard-insights">
-        <div class="section-head"><div><h3>Daily search summary</h3><p id="dailySummary">Loading summary…</p></div><button class="btn-text" onclick="switchTab('pipeline')">Open pipeline ↗</button></div>
-        <div id="dashboardFunnel" class="funnel-grid" aria-live="polite"></div>
-      </div>
-      <div class="panel dashboard-insights">
-        <div class="section-head"><h3>Upcoming follow-ups</h3><button class="btn-text" onclick="switchTab('pipeline')">Manage follow-ups ↗</button></div>
-        <div id="upcomingFollowups" aria-live="polite">Loading follow-ups…</div>
-      </div>
-
-      <!-- Quick Add Job Card -->
-      <div class="panel quick-add-card">
-        <div class="section-head">
-          <div>
-            <h2>Add & Analyze New Job</h2>
-            <p>Paste a job description from Telegram, LinkedIn, or email. The engine parses tech stack, company, recruiter email, and ranks your CVs.</p>
-          </div>
-          <a href="https://t.me/merntech" target="_blank" rel="noreferrer" class="external-link">Open @merntech Telegram ↗</a>
-        </div>
-
-        <div class="input-group">
-          <textarea id="jobText" rows="6" aria-label="Job description" placeholder="Example:&#10;🚨 Hiring: Senior Node.js Developer&#10;Company: Innovate Labs&#10;Location: Remote / Bangalore&#10;Experience: 3-5 Years&#10;Required Skills: Node.js, Express, MongoDB, AWS, Docker&#10;Apply: hr@innovatelabs.com"></textarea>
-        </div>
-
-        <div class="form-row">
-          <input id="sourceUrl" aria-label="Original post URL or Telegram link (optional)" placeholder="Original post URL or Telegram link (optional)">
-          <div style="display:flex; gap:8px;">
-            <button id="validateBtn" type="button" class="btn-secondary">
-              <span>🔍 Validate & Review</span>
-            </button>
-            <button id="analyzeBtn" type="button" class="btn-primary">
-              <span>⚡ Direct Save & Email</span>
-            </button>
-          </div>
-        </div>
-        <div id="quickError" class="error-banner hidden"></div>
-        <div id="extractionStatus" class="setting-desc" role="status" aria-live="polite">Paste a description to preview extracted details.</div>
-        <div id="extractionPreview" class="validation-grid hidden"></div>
-
-        <!-- Interactive Validation Preview Card -->
-        <div id="validationPreview" class="validation-card hidden">
-          <div class="validation-header">
-            <div class="validation-title">
-              <span id="validationStatusIcon">✅</span>
-              <span id="validationTitleText">Job Validation Review</span>
-              <span class="quality-badge" id="validationQualityBadge">Quality: 85%</span>
+      <main class="main-content" id="mainContent" tabindex="-1">
+        <!-- VIEW 1: DASHBOARD -->
+        <section id="view-dashboard" class="tab-view active" aria-labelledby="currentViewTitle">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Total Jobs</div>
+              <div class="stat-value" id="stat-total-jobs">—</div>
+              <div class="stat-sub">Tracked opportunities</div>
             </div>
-            <button type="button" class="btn-text" id="closeValidationBtn" style="font-size:16px;">✕</button>
-          </div>
-
-          <div class="validation-grid">
-            <div class="validation-param">
-              <div class="validation-param-label">Job Title</div>
-              <div class="validation-param-val" id="valParamTitle">—</div>
+            <div class="stat-card">
+              <div class="stat-label">Recommended</div>
+              <div class="stat-value" id="stat-recommended">—</div>
+              <div class="stat-sub">Strong match to apply</div>
             </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Company Name</div>
-              <div class="validation-param-val" id="valParamCompany">—</div>
+            <div class="stat-card">
+              <div class="stat-label">Scheduled</div>
+              <div class="stat-value" id="stat-scheduled-apps">—</div>
+              <div class="stat-sub">Queued for dispatch</div>
             </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Experience</div>
-              <div class="validation-param-val" id="valParamExp">—</div>
-            </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Recruiter Contact</div>
-              <div class="validation-param-val" id="valParamContact">—</div>
-            </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Location</div>
-              <div class="validation-param-val" id="valParamLoc">—</div>
-            </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Role Level</div>
-              <div class="validation-param-val" id="valParamLevel">—</div>
-            </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Eligibility</div>
-              <div class="validation-param-val" id="valParamEligibility">—</div>
-            </div>
-            <div class="validation-param">
-              <div class="validation-param-label">Top Profile Match</div>
-              <div class="validation-param-val" id="valParamMatch">—</div>
+            <div class="stat-card">
+              <div class="stat-label">Sent Applications</div>
+              <div class="stat-value" id="stat-sent-apps">—</div>
+              <div class="stat-sub">Accepted by mail server</div>
             </div>
           </div>
 
-          <div id="valSkillsContainer" style="margin-bottom:12px;"></div>
+          <div class="dashboard-grid">
+            <div class="panel">
+              <div class="section-head">
+                <div>
+                  <h2>Recent Jobs</h2>
+                  <p class="section-sub">Latest opportunities ranked against your CV profiles.</p>
+                </div>
+                <button class="btn-link" type="button" onclick="switchTab('feed')">View all</button>
+              </div>
+              <div id="recentJobs" class="list-stack" aria-live="polite" aria-busy="true">
+                <div class="skeleton-row"></div>
+                <div class="skeleton-row"></div>
+                <div class="skeleton-row"></div>
+              </div>
+            </div>
 
-          <div id="valSuccessBanner" class="validation-success-banner hidden">
-            <span>✓</span> <span>Job description appears valid and relevant.</span>
+            <div class="panel">
+              <div class="section-head">
+                <div>
+                  <h2>Application Activity</h2>
+                  <p class="section-sub">Upcoming sends and recent submissions.</p>
+                </div>
+                <button class="btn-link" type="button" onclick="switchTab('applications')">View applications</button>
+              </div>
+              <div id="recentActivity" class="list-stack" aria-live="polite" aria-busy="true">
+                <div class="skeleton-row"></div>
+                <div class="skeleton-row"></div>
+                <div class="skeleton-row"></div>
+              </div>
+            </div>
           </div>
 
-          <div id="valWarningsList" class="validation-warnings-list hidden"></div>
-
-          <div class="validation-actions">
-            <button type="button" class="btn-muted" id="discardValidationBtn">Discard</button>
-            <button type="button" class="btn-primary" id="approveValidationBtn">
-              <span>Add & Generate Professional Email</span>
-            </button>
+          <div class="panel" id="pendingActionsPanel">
+            <div class="section-head">
+              <div>
+                <h2>Pending Actions</h2>
+                <p class="section-sub">Follow-ups due and scheduled items that need attention.</p>
+              </div>
+              <button class="btn-link" type="button" onclick="switchTab('applications')">Manage pipeline</button>
+            </div>
+            <div id="pendingActionsList" class="list-stack" aria-live="polite" aria-busy="true">
+              <div class="skeleton-row"></div>
+            </div>
           </div>
-        </div>
-      </div>
+        </section>
 
-      <!-- Activity Split: Recent Jobs & Recent Sent -->
-      <div class="dashboard-split">
-        <div class="panel">
-          <div class="section-head">
-            <h3>Recent Job Pipeline</h3>
-            <button class="btn-text" onclick="switchTab('feed')">View all jobs ↗</button>
+        <!-- VIEW 2: DISCOVER JOBS -->
+        <section id="view-discover" class="tab-view">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Add &amp; Analyze Job</h2>
+                <p class="section-sub">Paste a job posting to extract details, validate quality, and match your best CV profile.</p>
+              </div>
+              <a href="https://t.me/merntech" target="_blank" rel="noreferrer" class="btn-link">Telegram Feed ↗</a>
+            </div>
+
+            <div class="form-stack">
+              <label class="field">
+                <span>Job Description</span>
+                <textarea id="jobText" rows="7" placeholder="Paste the full job posting (title, company, location, experience, skills, contact email)..."></textarea>
+              </label>
+
+              <div class="form-row">
+                <label class="field" style="flex:1;">
+                  <span>Source URL (optional)</span>
+                  <input id="sourceUrl" type="url" placeholder="https://linkedin.com/jobs/...">
+                </label>
+                <div class="form-actions">
+                  <button id="validateBtn" type="button" class="btn btn-secondary">Validate &amp; Review</button>
+                  <button id="analyzeBtn" type="button" class="btn btn-primary">Save &amp; Prepare Email</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="quickError" class="error-banner hidden" role="alert"></div>
+            <div id="extractionStatus" class="helper-text" role="status" aria-live="polite">Paste a job description to preview extracted fields.</div>
+            <div id="extractionPreview" class="detail-grid hidden"></div>
+
+            <div id="validationPreview" class="validation-card hidden">
+              <div class="section-head">
+                <div class="validation-title">
+                  <h3 id="validationTitleText">Validation Review</h3>
+                  <span class="badge badge-neutral" id="validationQualityBadge">Quality: —</span>
+                </div>
+                <button type="button" class="icon-btn" id="closeValidationBtn" aria-label="Close review">✕</button>
+              </div>
+
+              <div class="detail-grid">
+                <div class="detail-item"><span class="detail-label">Job Title</span><span class="detail-value" id="valParamTitle">—</span></div>
+                <div class="detail-item"><span class="detail-label">Company</span><span class="detail-value" id="valParamCompany">—</span></div>
+                <div class="detail-item"><span class="detail-label">Experience</span><span class="detail-value" id="valParamExp">—</span></div>
+                <div class="detail-item"><span class="detail-label">Contact</span><span class="detail-value" id="valParamContact">—</span></div>
+                <div class="detail-item"><span class="detail-label">Location</span><span class="detail-value" id="valParamLoc">—</span></div>
+                <div class="detail-item"><span class="detail-label">Role Level</span><span class="detail-value" id="valParamLevel">—</span></div>
+                <div class="detail-item"><span class="detail-label">Eligibility</span><span class="detail-value" id="valParamEligibility">—</span></div>
+                <div class="detail-item"><span class="detail-label">Best CV Match</span><span class="detail-value" id="valParamMatch">—</span></div>
+              </div>
+
+              <div id="valSkillsContainer" class="pill-group"></div>
+              <div id="valSuccessBanner" class="inline-notice success hidden">This posting looks complete and relevant.</div>
+              <div id="valWarningsList" class="inline-notice warning hidden"></div>
+
+              <div class="card-actions" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-secondary" id="discardValidationBtn">Discard</button>
+                <button type="button" class="btn btn-primary" id="approveValidationBtn">Add Job &amp; Draft Email</button>
+              </div>
+            </div>
           </div>
-          <div id="recentJobs" class="pipeline-list" aria-live="polite" aria-busy="true">Loading jobs...</div>
-        </div>
+        </section>
 
-        <div class="panel">
-          <div class="section-head">
-            <h3>Upcoming & Sent Highlights</h3>
-            <button class="btn-text" onclick="switchTab('scheduled')">View scheduled ↗</button>
-          </div>
-          <div id="recentActivity" class="pipeline-list" aria-live="polite" aria-busy="true">Loading activity...</div>
-        </div>
-      </div>
-    </section>
+        <!-- VIEW 3: ALL JOBS -->
+        <section id="view-feed" class="tab-view">
+          <div class="panel toolbar-panel">
+            <div class="toolbar">
+              <div class="search-box">
+                <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input type="search" id="jobSearch" aria-label="Search jobs by title or company" placeholder="Search by job title or company...">
+              </div>
 
-    <section id="view-pipeline" class="tab-view">
-      <div class="panel">
-        <div class="section-head"><div><h2>Job Pipeline</h2><p>Track application progress, notes and follow-ups separately from email delivery.</p></div></div>
-        <label class="pipeline-filter">Status <select id="pipelineFilter"><option value="all">All statuses</option></select></label>
-        <div id="pipelineList" class="pipeline-cards" aria-live="polite" aria-busy="true">Loading pipeline…</div>
-      </div>
-    </section>
+              <select id="recFilter" class="select-input" aria-label="Filter by recommendation">
+                <option value="all">All Recommendations</option>
+                <option value="Apply">Recommended to Apply</option>
+                <option value="Do not apply">Not Recommended</option>
+              </select>
 
-    <!-- VIEW 2: JOB FEED -->
-    <section id="view-feed" class="tab-view">
-      <div class="panel toolbar-panel">
-        <div class="toolbar">
-          <div class="search-box">
-            <span class="search-icon">🔍</span>
-            <input type="search" id="jobSearch" aria-label="Search jobs by title, company, or skills" placeholder="Search by title, company, or skills (e.g. Node.js, React)...">
-          </div>
+              <select id="profileFilter" class="select-input" aria-label="Filter by technology or CV profile">
+                <option value="all">All Profiles</option>
+              </select>
 
-          <div class="filter-group">
-            <span class="filter-label">Filter:</span>
-          <select id="statusFilter" aria-label="Filter jobs by status">
-              <option value="all">All Statuses</option>
-              <option value="Needs review">Needs Review</option>
-              <option value="Saved">Saved</option>
-              <option value="Scheduled">Scheduled</option>
-              <option value="Email sent">Email Sent</option>
-              <option value="Not relevant">Not Relevant</option>
-            </select>
-          </div>
+              <input type="text" id="locationFilter" class="select-input" style="max-width:150px;" aria-label="Filter by location" placeholder="Location...">
+              <input type="text" id="experienceFilter" class="select-input" style="max-width:150px;" aria-label="Filter by experience" placeholder="Experience...">
 
-          <div class="filter-group">
-            <span class="filter-label">Sort:</span>
-          <select id="sortFilter" aria-label="Sort jobs">
-              <option value="score">Highest Match Score</option>
-              <option value="newest">Newest First</option>
-            </select>
-          </div>
+              <select id="statusFilter" class="select-input" aria-label="Filter by application status">
+                <option value="all">All Statuses</option>
+                <option value="Needs review">Needs review</option>
+                <option value="Saved">Saved</option>
+                <option value="Scheduled">Scheduled</option>
+                <option value="Email sent">Email sent</option>
+                <option value="Not relevant">Not relevant</option>
+              </select>
 
-          <button id="refreshBtn" class="btn-secondary">↻ Refresh</button>
-        </div>
-      </div>
-
-      <div id="jobsFeedContainer" class="jobs-grid" aria-live="polite" aria-busy="true">
-        <div class="empty-state">Loading your job postings...</div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: SCHEDULED QUEUE -->
-    <section id="view-scheduled" class="tab-view">
-      <div class="panel">
-        <div class="section-head">
-          <div>
-            <h2>Scheduled Email Queue</h2>
-            <p>Emails queued to send automatically at your chosen future date and time. The background scheduler dispatches them via Gmail without manual intervention.</p>
-          </div>
-          <button class="btn-secondary" onclick="refresh()">↻ Refresh Queue</button>
-        </div>
-
-        <div id="scheduledList" class="scheduled-container" aria-live="polite" aria-busy="true">
-          <div class="empty-state">No emails scheduled right now. Use the email modal to schedule an application for tomorrow!</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 4: SENT APPLICATIONS -->
-    <section id="view-applications" class="tab-view">
-      <div class="panel">
-        <div class="section-head">
-          <div>
-            <h2>Sent Applications History</h2>
-        <p>Application emails accepted by the email provider are listed here with timestamps and selected CV profiles.</p>
-          </div>
-          <button class="btn-secondary" onclick="refresh()">↻ Refresh</button>
-        </div>
-
-        <div id="applicationsTableContainer" class="table-container" aria-live="polite" aria-busy="true">
-          <div class="empty-state">No applications sent yet.</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 5: SETTINGS & CV PROFILES -->
-    <section id="view-settings" class="tab-view">
-      <div class="panel">
-        <h2>System Status & Configurations</h2>
-        
-        <div class="settings-grid">
-          <div class="setting-card">
-            <h4>🍃 Database Engine</h4>
-            <div id="setting-db-info" class="setting-value">Checking...</div>
-            <p class="setting-desc">MongoDB Atlas stores jobs, applications, and scheduled queue with atomic safety.</p>
+              <select id="sortFilter" class="select-input" aria-label="Sort jobs">
+                <option value="latest">Latest</option>
+                <option value="score">Highest Match</option>
+                <option value="company">Company Name</option>
+              </select>
+            </div>
           </div>
 
-          <div class="setting-card">
-            <h4>✉️ Gmail SMTP Dispatcher</h4>
-            <div id="setting-gmail-info" class="setting-value">Checking...</div>
-            <p class="setting-desc">Emails and CV attachments send directly through your authorized Google Account.</p>
+          <div id="jobsFeedContainer" class="jobs-grid" aria-live="polite" aria-busy="true">
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
           </div>
+          <div id="jobsPagination" class="pagination-bar"></div>
+        </section>
 
-          <div class="setting-card">
-            <h4>🤖 Telegram Ingestion Bot</h4>
-            <div id="setting-telegram-info" class="setting-value">Checking...</div>
-            <p class="setting-desc">Long-polling channel posts automatically from @merntech.</p>
+        <!-- VIEW 4: APPLICATIONS (Unified Pipeline) -->
+        <section id="view-applications" class="tab-view">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Application Pipeline</h2>
+                <p class="section-sub">Track every opportunity from Saved through Offer. Sent applications are locked from deletion.</p>
+              </div>
+              <div class="stage-filter-row" id="stageFilterRow" role="group" aria-label="Filter applications by stage">
+                <button type="button" class="chip active" data-stage-filter="all">All</button>
+                <button type="button" class="chip" data-stage-filter="Saved">Saved</button>
+                <button type="button" class="chip" data-stage-filter="Scheduled">Scheduled</button>
+                <button type="button" class="chip" data-stage-filter="Email sent">Email sent</button>
+                <button type="button" class="chip" data-stage-filter="Interview">Interview</button>
+                <button type="button" class="chip" data-stage-filter="Offer">Offer</button>
+                <button type="button" class="chip" data-stage-filter="Rejected">Rejected</button>
+              </div>
+            </div>
+
+            <div class="toolbar" style="margin-bottom:14px;">
+              <div class="search-box">
+                <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input type="search" id="appsSearch" aria-label="Search applications by title or company" placeholder="Search applications by title or company...">
+              </div>
+              <select id="appsSort" class="select-input" aria-label="Sort applications">
+                <option value="latest">Latest</option>
+                <option value="score">Highest Match</option>
+                <option value="company">Company Name</option>
+              </select>
+            </div>
+
+            <div id="applicationsTableContainer" class="table-wrap" aria-live="polite" aria-busy="true">
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+            </div>
+            <div id="appsPagination" class="pagination-bar"></div>
           </div>
-        </div>
+        </section>
 
-        <h3 style="margin-top: 32px;">Attached CV Profiles</h3>
-        <p class="setting-desc">View, download, replace, or add custom PDF CV profiles. Previous versions are preserved so sent and scheduled applications keep their exact attached file.</p>
-
-        <form id="createProfileForm" class="setting-card profile-upload-form" style="margin-bottom: 18px;">
-          <h4>Create Custom CV Profile</h4>
-          <div class="profile-upload-row">
-            <label>
-              <span>Profile Name</span>
-              <input id="newProfileName" type="text" maxlength="80" placeholder="e.g. Python Developer" required>
-            </label>
-            <label>
-              <span>Resume PDF (max 10 MB)</span>
-              <input id="newProfilePdf" type="file" accept=".pdf,application/pdf" required>
-            </label>
-            <button id="createProfileBtn" class="btn-primary" type="submit">Upload &amp; Create Profile</button>
+        <!-- VIEW 5: SCHEDULED EMAILS -->
+        <section id="view-scheduled" class="tab-view">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Scheduled Emails</h2>
+                <p class="section-sub">Applications queued for automatic dispatch.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" onclick="refresh()">Refresh</button>
+            </div>
+            <div class="toolbar" style="margin-bottom:14px;">
+              <div class="search-box">
+                <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input type="search" id="scheduledSearch" aria-label="Search scheduled emails" placeholder="Search by title, company, or recipient...">
+              </div>
+              <select id="scheduledSort" class="select-input" aria-label="Sort scheduled emails">
+                <option value="soonest">Soonest First</option>
+                <option value="latest">Latest First</option>
+              </select>
+            </div>
+            <div id="scheduledList" class="list-stack" aria-live="polite" aria-busy="true">
+              <div class="skeleton-row"></div>
+              <div class="skeleton-row"></div>
+            </div>
+            <div id="scheduledPagination" class="pagination-bar"></div>
           </div>
-          <div id="profileUploadStatus" class="setting-desc" aria-live="polite"></div>
-        </form>
+        </section>
 
-        <div class="profiles-grid" id="profilesListContainer">
-          <!-- Populated dynamically -->
-        </div>
+        <!-- VIEW 6: CV PROFILES -->
+        <section id="view-profiles" class="tab-view">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>CV Profiles</h2>
+                <p class="section-sub">Manage resume PDFs used for job matching and email attachments. Replacing a PDF keeps prior versions available for past applications.</p>
+              </div>
+            </div>
 
-      </div>
-    </section>
-  </main>
-    </div> <!-- /.app-main-wrapper -->
-  </div> <!-- /.app-layout -->
+            <form id="createProfileForm" class="upload-box">
+              <div class="upload-box-title">Add Custom CV Profile</div>
+              <div class="upload-box-row">
+                <label class="field">
+                  <span>Profile Name</span>
+                  <input id="newProfileName" type="text" maxlength="80" placeholder="e.g. Python Backend" required>
+                </label>
+                <label class="field">
+                  <span>Resume PDF (max 10 MB)</span>
+                  <input id="newProfilePdf" type="file" accept=".pdf,application/pdf" required>
+                </label>
+                <button id="createProfileBtn" class="btn btn-primary" type="submit">Upload PDF</button>
+              </div>
+              <div id="profileUploadStatus" class="helper-text" role="status" aria-live="polite"></div>
+            </form>
 
-  <!-- EMAIL MODAL WITH SCHEDULING CONTROLS -->
+            <div id="profilesListContainer" class="profiles-grid" aria-live="polite" aria-busy="true">
+              <div class="skeleton-card"></div>
+              <div class="skeleton-card"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7: SETTINGS -->
+        <section id="view-settings" class="tab-view">
+          <div class="panel">
+            <div class="section-head">
+              <div>
+                <h2>Workspace Settings</h2>
+                <p class="section-sub">Connection status for your email sender and job ingestion source.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" onclick="refresh()">Check Status</button>
+            </div>
+
+            <div class="settings-grid">
+              <div class="setting-card">
+                <div class="setting-title">Email Delivery</div>
+                <div id="setting-gmail-info" class="setting-value">Unavailable</div>
+                <p class="setting-desc">Used to send and schedule applications with your selected CV attachment.</p>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-title">Automated Job Feed</div>
+                <div id="setting-telegram-info" class="setting-value">Unavailable</div>
+                <p class="setting-desc">Collects new job postings automatically when connected.</p>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-title">Data Storage</div>
+                <div id="setting-db-info" class="setting-value">Unavailable</div>
+                <p class="setting-desc">Stores your saved jobs, application progress, and uploaded CV metadata.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- EMAIL DRAFT & SCHEDULE MODAL -->
   <div id="modal" class="modal-overlay hidden" aria-hidden="true">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalJobSubtitle">
       <div class="modal-header">
         <div>
-          <h2 id="modalTitle">Review & Dispatch Application</h2>
+          <h2 id="modalTitle">Prepare Application Email</h2>
           <div id="modalJobSubtitle" class="modal-subtitle">Job details</div>
         </div>
-        <button class="btn-close" id="closeModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeModal" type="button" aria-label="Close">✕</button>
       </div>
 
       <div class="modal-body">
         <div class="modal-row">
-          <label>
-            <span>Recipient / HR Email</span>
-            <input id="toEmail" type="email" placeholder="e.g. recruiter@company.com">
+          <label class="field">
+            <span>Recipient Email</span>
+            <input id="toEmail" type="email" placeholder="recruiter@company.com">
           </label>
-
-          <label>
-            <span>Target CV Profile</span>
+          <label class="field">
+            <span>CV Profile</span>
             <select id="profileSelect"></select>
           </label>
         </div>
 
-        <label>
-          <span>Email Subject</span>
+        <label class="field">
+          <span>Subject</span>
           <input id="emailSubject" type="text">
         </label>
 
-        <label>
-          <span>Application email</span>
-          <textarea id="emailBody" rows="8"></textarea>
+        <label class="field">
+          <span>Email Body</span>
+          <textarea id="emailBody" rows="7"></textarea>
         </label>
-        <label>
-          <span>Cover letter draft</span>
-          <textarea id="coverLetter" rows="6"></textarea>
-        </label>
-        <p class="setting-desc">Review and edit both drafts. The cover letter is saved separately from the email.</p>
-        <button type="button" class="btn-secondary" id="regenerateDraftBtn">Regenerate professional email</button>
 
-        <div class="attachment-pill">
-          <span>📎 Attached:</span> <strong id="attachmentName">Selected CV PDF</strong>
+        <label class="field">
+          <span>Cover Letter Draft</span>
+          <textarea id="coverLetter" rows="4"></textarea>
+        </label>
+
+        <div class="modal-inline-row">
+          <div class="attachment-pill">
+            <span>Attachment:</span>
+            <strong id="attachmentName">Selected CV PDF</strong>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="regenerateDraftBtn">Regenerate Draft</button>
         </div>
 
-        <!-- SCHEDULING SELECTOR -->
         <div class="schedule-section">
           <div class="schedule-toggle-header">
-            <h4>Dispatch Timing</h4>
+            <span class="field-label-strong">Dispatch Timing</span>
             <div class="segmented-control">
-              <button type="button" class="segment-btn active" id="btn-mode-now">⚡ Send Now</button>
-              <button type="button" class="segment-btn" id="btn-mode-schedule">⏰ Schedule for Later</button>
+              <button type="button" class="segment-btn active" id="btn-mode-now">Send Now</button>
+              <button type="button" class="segment-btn" id="btn-mode-schedule">Schedule</button>
             </div>
           </div>
 
           <div id="scheduleOptionsContainer" class="schedule-options hidden">
             <div class="quick-chips">
-              <button type="button" class="chip-btn" id="chip-tomorrow-morning">Tomorrow 09:30 AM</button>
-              <button type="button" class="chip-btn" id="chip-tomorrow-midday">Tomorrow 02:00 PM</button>
-              <button type="button" class="chip-btn" id="chip-in-two-hours">In 2 Hours</button>
+              <button type="button" class="chip" id="chip-tomorrow-morning">Tomorrow 9:30 AM</button>
+              <button type="button" class="chip" id="chip-tomorrow-midday">Tomorrow 2:00 PM</button>
+              <button type="button" class="chip" id="chip-in-two-hours">In 2 Hours</button>
             </div>
-
-            <div class="datetime-picker-row">
-              <label>
-                <span>Select Custom Date & Time:</span>
-                <input type="datetime-local" id="scheduleDateTime">
-              </label>
-            </div>
+            <label class="field">
+              <span>Date &amp; Time</span>
+              <input type="datetime-local" id="scheduleDateTime">
+            </label>
           </div>
         </div>
 
-        <div id="modalError" class="error-banner hidden"></div>
+        <div id="modalError" class="error-banner hidden" role="alert"></div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn-secondary" id="cancelSend">Cancel</button>
-        <button class="btn-secondary" id="saveDraftBtn" type="button">Save draft</button>
-        <button class="btn-primary" id="actionBtn">
-          <span id="actionBtnText">Send Email with Gmail</span>
+        <button class="btn btn-secondary" id="cancelSend" type="button">Cancel</button>
+        <button class="btn btn-secondary" id="saveDraftBtn" type="button">Save Draft</button>
+        <button class="btn btn-primary" id="actionBtn" type="button">
+          <span id="actionBtnText">Send Email</span>
         </button>
       </div>
     </div>
@@ -495,82 +514,104 @@
       <div class="modal-header">
         <div>
           <h2 id="editModalTitle">Edit Job Details</h2>
-          <div class="modal-subtitle">Update extracted fields and re-run CV matching</div>
+          <div class="modal-subtitle">Update fields and recalculate CV match</div>
         </div>
-        <button class="btn-close" id="closeEditModal" aria-label="Close">✕</button>
+        <button class="icon-btn" id="closeEditModal" type="button" aria-label="Close">✕</button>
       </div>
 
       <div class="modal-body">
         <input type="hidden" id="editJobId">
         <div class="modal-row">
-          <label>
-            <span>Job Title</span>
-            <input id="editTitle" type="text" placeholder="e.g. Node.js Developer">
-          </label>
-          <label>
-            <span>Company Name</span>
-            <input id="editCompany" type="text" placeholder="e.g. Innovate Labs">
-          </label>
+          <label class="field"><span>Job Title</span><input id="editTitle" type="text"></label>
+          <label class="field"><span>Company</span><input id="editCompany" type="text"></label>
         </div>
-
         <div class="modal-row">
-          <label>
-            <span>Location</span>
-            <input id="editLocation" type="text" placeholder="e.g. Remote / Bangalore">
-          </label>
-          <label>
-            <span>Experience</span>
-            <input id="editExperience" type="text" placeholder="e.g. 2-4 years">
-          </label>
+          <label class="field"><span>Location</span><input id="editLocation" type="text"></label>
+          <label class="field"><span>Experience</span><input id="editExperience" type="text"></label>
         </div>
-
         <div class="modal-row">
-          <label>
-            <span>Recruiter Email</span>
-            <input id="editEmail" type="email" placeholder="e.g. hr@company.com">
-          </label>
-          <label>
-            <span>Source / Job URL</span>
-            <input id="editUrl" type="text" placeholder="https://...">
-          </label>
+          <label class="field"><span>Recruiter Email</span><input id="editEmail" type="email"></label>
+          <label class="field"><span>Job URL</span><input id="editUrl" type="url"></label>
         </div>
-
-        <label>
-          <span>Recognized Skills (comma-separated)</span>
-          <input id="editSkills" type="text" placeholder="Node.js, Express, MongoDB, REST APIs">
-        </label>
-
-        <div id="editModalError" class="error-banner hidden"></div>
+        <label class="field"><span>Skills (comma-separated)</span><input id="editSkills" type="text"></label>
+        <div id="editModalError" class="error-banner hidden" role="alert"></div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn-secondary" id="cancelEdit">Cancel</button>
-        <button class="btn-primary" id="saveEditBtn">Save & Recalculate Match</button>
+        <button class="btn btn-secondary" id="cancelEdit" type="button">Cancel</button>
+        <button class="btn btn-primary" id="saveEditBtn" type="button">Save Changes</button>
       </div>
     </div>
   </div>
 
-  <!-- CONFIRMATION MODAL -->
+  <!-- APPLICATION PIPELINE TRACKING MODAL -->
+  <div id="pipelineModal" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="pipelineModalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 id="pipelineModalTitle">Track Application</h2>
+          <div id="pipelineModalSubtitle" class="modal-subtitle">Update stage and follow-up details</div>
+        </div>
+        <button class="icon-btn" id="closePipelineModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <form id="pipelineModalForm">
+        <div class="modal-body">
+          <input type="hidden" id="pmJobId">
+          <input type="hidden" id="pmRevision">
+          <div class="modal-row">
+            <label class="field">
+              <span>Stage</span>
+              <select id="pmStage" name="stage"></select>
+            </label>
+            <label class="field">
+              <span>Application Date</span>
+              <input id="pmAppliedAt" type="date" name="appliedAt">
+            </label>
+          </div>
+          <div class="modal-row">
+            <label class="field">
+              <span>Next Follow-up</span>
+              <input id="pmFollowUpAt" type="date" name="followUpAt">
+            </label>
+            <label class="field">
+              <span>Recruiter Name</span>
+              <input id="pmRecruiterName" type="text" name="recruiterName">
+            </label>
+          </div>
+          <label class="field">
+            <span>Recruiter Email</span>
+            <input id="pmRecruiterEmail" type="email" name="recruiterEmail">
+          </label>
+          <label class="field">
+            <span>Notes</span>
+            <textarea id="pmNotes" rows="3" name="notes" placeholder="Interview prep, call notes, or next steps..."></textarea>
+          </label>
+          <div id="pmTimelineContainer" class="timeline-box"></div>
+          <div id="pmError" class="error-banner hidden" role="alert"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" type="button" id="cancelPipelineModal">Cancel</button>
+          <button class="btn btn-primary" type="submit" id="savePipelineModalBtn">Save Progress</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION DIALOG -->
   <div id="confirmModal" class="modal-overlay hidden" aria-hidden="true">
     <div class="modal-box confirm-modal-box" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
-      <div class="confirm-modal-content">
-        <div class="confirm-icon-wrap" id="confirmIconWrap">
-          <span id="confirmIcon">🗑️</span>
-        </div>
-        <div class="confirm-text-wrap">
-          <h3 id="confirmTitle">Confirm Action</h3>
-          <p id="confirmMessage">Are you sure you want to proceed?</p>
-          <div id="confirmDetail" class="confirm-detail-box hidden"></div>
-        </div>
+      <div class="modal-body">
+        <h3 id="confirmTitle">Confirm Action</h3>
+        <p id="confirmMessage" class="section-sub"></p>
+        <div id="confirmDetail" class="inline-notice warning hidden"></div>
       </div>
-      <div class="modal-footer confirm-modal-footer">
-        <button type="button" class="btn-secondary" id="confirmCancelBtn">Cancel</button>
-        <button type="button" class="btn-danger" id="confirmOkBtn">Delete</button>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="confirmCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmOkBtn">Confirm</button>
       </div>
     </div>
   </div>
 
-  <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script src="/jobSource.js"></script>
