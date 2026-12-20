@@ -186,6 +186,8 @@
           </div>
         </div>
         <div id="quickError" class="error-banner hidden"></div>
+        <div id="extractionStatus" class="setting-desc" role="status" aria-live="polite">Paste a description to preview extracted details.</div>
+        <div id="extractionPreview" class="validation-grid hidden"></div>
 
         <!-- Interactive Validation Preview Card -->
         <div id="validationPreview" class="validation-card hidden">
@@ -244,7 +246,7 @@
           <div class="validation-actions">
             <button type="button" class="btn-muted" id="discardValidationBtn">Discard</button>
             <button type="button" class="btn-primary" id="approveValidationBtn">
-              <span>✅ Approve & Add to Pipeline</span>
+              <span>Add & Generate Professional Email</span>
             </button>
           </div>
         </div>
@@ -376,8 +378,24 @@
         </div>
 
         <h3 style="margin-top: 32px;">Attached CV Profiles</h3>
-        <p class="setting-desc">The engine matches each job description with these four profile personas and attaches the corresponding PDF.</p>
-        
+        <p class="setting-desc">View, download, replace, or add custom PDF CV profiles. Previous versions are preserved so sent and scheduled applications keep their exact attached file.</p>
+
+        <form id="createProfileForm" class="setting-card profile-upload-form" style="margin-bottom: 18px;">
+          <h4>Create Custom CV Profile</h4>
+          <div class="profile-upload-row">
+            <label>
+              <span>Profile Name</span>
+              <input id="newProfileName" type="text" maxlength="80" placeholder="e.g. Python Developer" required>
+            </label>
+            <label>
+              <span>Resume PDF (max 10 MB)</span>
+              <input id="newProfilePdf" type="file" accept=".pdf,application/pdf" required>
+            </label>
+            <button id="createProfileBtn" class="btn-primary" type="submit">Upload &amp; Create Profile</button>
+          </div>
+          <div id="profileUploadStatus" class="setting-desc" aria-live="polite"></div>
+        </form>
+
         <div class="profiles-grid" id="profilesListContainer">
           <!-- Populated dynamically -->
         </div>
@@ -426,6 +444,7 @@
           <textarea id="coverLetter" rows="6"></textarea>
         </label>
         <p class="setting-desc">Review and edit both drafts. The cover letter is saved separately from the email.</p>
+        <button type="button" class="btn-secondary" id="regenerateDraftBtn">Regenerate professional email</button>
 
         <div class="attachment-pill">
           <span>📎 Attached:</span> <strong id="attachmentName">Selected CV PDF</strong>
@@ -554,6 +573,7 @@
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
+  <script src="/jobSource.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

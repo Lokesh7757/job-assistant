@@ -258,7 +258,7 @@ test('18. Authentic Email body uses verified job data template', () => {
     breakdown: { requiredSkills: { matched: ['Node.js', 'Express', 'MongoDB'] } }
   };
   const email = buildRoleSpecificEmail(job, rankingProfile, { name: 'Candidate', verifiedAt: '2026-01-01', skills: ['Node.js', 'Express', 'MongoDB'] });
-  assert.strictEqual(email.subject, 'Application for Node.js Developer – Candidate');
+  assert.strictEqual(email.subject, 'Application for Node.js Developer – MargERP');
   assert.ok(email.body.includes('Dear Hiring Team,'));
   assert.ok(email.body.includes('Node.js Developer position at MargERP'));
   assert.ok(email.body.includes('Node.js, Express, MongoDB'));

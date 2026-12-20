@@ -181,7 +181,7 @@ function separateRequiredAndPreferredSkills(rawText = '', title = '') {
   const prefHeaderRegex = /^(?:preferred|nice\s*to\s*have|good\s*to\s*have|bonus|plus|optional|desired)\s*[:\-–]?/i;
 
   for (const line of lines) {
-    const trimmed = line.trim();
+    const trimmed = line.trim().replace(/^[•*–-]+\s*/, '');
     if (!trimmed) continue;
 
     if (prefHeaderRegex.test(trimmed)) {
@@ -192,6 +192,10 @@ function separateRequiredAndPreferredSkills(rawText = '', title = '') {
       inRequired = true;
       inPreferred = false;
       requiredLines.push(trimmed);
+    } else if (/^(?:responsibilities|key responsibilities|education|qualifications|location|experience|how to apply|application instructions|benefits|about us)\s*[:–-]?/i.test(trimmed)) {
+      inPreferred = false;
+      inRequired = false;
+      generalLines.push(trimmed);
     } else if (inPreferred) {
       preferredLines.push(trimmed);
     } else if (inRequired) {
@@ -598,16 +602,26 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES, p
   const rawText = String(job.raw || '');
   const title = String(job.title || '');
 
-  const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(rawText, title);
+  const detected = separateRequiredAndPreferredSkills(rawText, title);
+  const requiredSkills = detected.requiredSkills.length ? detected.requiredSkills : (job.requiredSkills || []);
+  const preferredSkills = detected.preferredSkills.length ? detected.preferredSkills : (job.preferredSkills || []);
+  const allSkills = detected.allSkills.length ? detected.allSkills : (job.skills || []);
   const roleClassification = classifyRole(title, rawText);
   const expFit = calibrateExperienceFit(job.experience || '', rawText, title, prefs);
   const locFit = calibrateLocationFit(job.location || '', rawText, prefs);
 
-  return PROFILES.map(profile => {
+  const customProfiles = profileDetails.filter(p => p.isCustom && p.profileId && p.profileName && !PROFILES.some(base => base.id === p.profileId))
+    .map(p => ({ id: p.profileId, name: p.profileName, resumeFile: p.resumeFile || '', displayName: p.displayName || p.resumeFile || '',
+      coreSkills: [], supportedRoles: [], legacyKeywords: [],
+      targetTitlesRegex: { test: value => String(value).trim().toLowerCase() === String(p.profileName).trim().toLowerCase() } }));
+  return [...PROFILES, ...customProfiles].map(profile => {
     const details = profileDetails.find(p => p.profileId === profile.id && p.verifiedAt);
     const coreSkills = details && Array.isArray(details.skills)
       ? [...new Set(details.skills.flatMap(s => extractCanonicalSkills(s)))]
       : profile.coreSkills;
+    const customTitleMatch = customProfiles.includes(profile) && profile.targetTitlesRegex.test(title) &&
+      coreSkills.some(skill => allSkills.includes(skill));
+    const roleMismatch = (roleClassification.isUnsupportedTech && !customTitleMatch) || roleClassification.isUnrelated;
     // A. Required Skills Score (45%)
     let matchedRequired = [];
     let missingRequired = [];
@@ -638,7 +652,7 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES, p
     let roleScore = 0;
     const isSupportedRole = profile.supportedRoles.includes(roleClassification.category);
 
-    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+    if (roleMismatch) {
       // Severe mismatch: Python, React Native mobile, Java, etc.
       roleScore = 0;
     } else if (
@@ -684,13 +698,13 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES, p
     // If the role is fundamentally unrelated, unsupported tech (Python/React Native/Java),
     // OR if experience/seniority is ineligible (Intern, Fresher, Senior 5+),
     // a high skills score must NEVER hide the mismatch!
-    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated || !expFit.isEligible) {
+    if (roleMismatch || !expFit.isEligible) {
       finalScore = Math.min(finalScore, 28);
     }
 
     // Collect unmet requirements
     const unmetRequirements = [];
-    if (roleClassification.isUnsupportedTech && roleClassification.reason) {
+    if (roleMismatch && roleClassification.isUnsupportedTech && roleClassification.reason) {
       unmetRequirements.push(roleClassification.reason);
     }
     if (expFit.warnings.length) {
@@ -700,14 +714,14 @@ function scoreProfilesAdvanced(job = {}, userPrefs = DEFAULT_USER_PREFERENCES, p
       unmetRequirements.push(...locFit.warnings);
     }
 
-    const isEligible = !roleClassification.isUnsupportedTech && !roleClassification.isUnrelated && expFit.isEligible;
+    const isEligible = !roleMismatch && expFit.isEligible;
 
     // Determine clear recommendation ('Apply' vs 'Do not apply') with explainable Why & Gaps
     let recommendation = 'Apply';
     let why = '';
     let gaps = '';
 
-    if (roleClassification.isUnsupportedTech || roleClassification.isUnrelated) {
+    if (roleMismatch) {
       recommendation = 'Do not apply';
       why = roleClassification.reason || `The position requires ${roleClassification.label}, which does not match the available CV profiles.`;
     } else if (!expFit.isEligible) {
@@ -936,17 +950,34 @@ function buildRoleSpecificEmail(job = {}, rankingProfile = {}, userSettings = {}
   const matchedPref = rankingProfile.breakdown?.preferredSkills?.matched || [];
   const verifiedSkills = verified && Array.isArray(userSettings.skills) ? userSettings.skills : [];
   const skillKey = s => (extractCanonicalSkills(String(s))[0] || String(s)).toLowerCase();
-  const matched = new Set([...matchedReq, ...matchedPref].map(skillKey));
+  const matched = new Set([...matchedReq, ...matchedPref, ...(job.requiredSkills || []), ...(job.preferredSkills || [])].map(skillKey));
   const skills = [...new Set(verifiedSkills.filter(s => matched.has(skillKey(s))))];
   const paragraphs = [`I am writing to express my interest in ${position}${companyPhrase}.`];
-  if (skills.length) paragraphs.push(`My experience includes ${skills.join(', ')}, which are relevant to this role.`);
-  if (verified && userSettings.projectExperience) paragraphs.push(`Relevant project experience: ${String(userSettings.projectExperience).trim()}`);
+  const role = /\bmern\b/i.test(roleTitle) ? 'MERN' : /\bmean\b/i.test(roleTitle) ? 'MEAN' :
+    /node(?:\.js|js)?|backend|back.end/i.test(roleTitle) ? 'backend' : /angular/i.test(roleTitle) ? 'angular' :
+    /react/i.test(roleTitle) ? 'react' : /full\s*stack/i.test(roleTitle) ? 'fullstack' : 'general';
+  const openings = {
+    backend: 'The backend work described in the posting aligns with my experience in',
+    react: 'My frontend experience includes', angular: 'My Angular and frontend experience includes',
+    MERN: 'My MERN related experience includes', MEAN: 'My MEAN related experience includes',
+    fullstack: 'My full stack experience includes', general: 'My relevant experience includes'
+  };
+  if (skills.length) paragraphs.push(`${openings[role]} ${skills.slice(0, 5).join(', ')}.`);
+  if (verified && userSettings.experienceSummary) paragraphs.push(String(userSettings.experienceSummary).trim());
+  if (verified && userSettings.projectExperience) {
+    const relevant = String(userSettings.projectExperience).split(/[\n;]+/).map(s => s.trim()).filter(Boolean)
+      .filter(s => skills.some(skill => skillKey(s).includes(skillKey(skill))) ||
+        (['backend', 'MERN', 'MEAN', 'fullstack'].includes(role) && /\bapis?\b/i.test(s)) ||
+        (roleTitle && s.toLowerCase().includes(roleTitle.toLowerCase()))).slice(0, 2);
+    if (relevant.length) paragraphs.push(`Relevant project work: ${relevant.join(' ')}`);
+  }
   paragraphs.push('Please find my resume attached for your consideration. I would welcome the opportunity to discuss my suitability for this role.');
   const contact = verified ? [applicant, userSettings.phone, userSettings.email, userSettings.linkedin].filter(Boolean) : [];
   const closing = contact.length ? ['Best regards,', ...contact].join('\n') : '';
-  const subject = `Application for ${roleTitle || 'the advertised role'}${applicant ? ` – ${applicant}` : ''}`;
-  const body = ['Dear Hiring Team,', ...paragraphs, closing].filter(Boolean).join('\n\n');
-  const coverLetter = ['Dear Hiring Team,', ...paragraphs.slice(0, -1), 'I would appreciate the opportunity to discuss how my background fits the role.', closing].filter(Boolean).join('\n\n');
+  const subject = `Application for ${roleTitle || 'the advertised role'}${job.company ? ` – ${job.company.trim()}` : applicant ? ` – ${applicant}` : ''}`;
+  const greeting = job.details?.recruiterName ? `Dear ${job.details.recruiterName},` : 'Dear Hiring Team,';
+  const body = [greeting, ...paragraphs, closing].filter(Boolean).join('\n\n');
+  const coverLetter = [greeting, ...paragraphs.slice(0, -1), 'I would appreciate the opportunity to discuss how my background fits the role.', closing].filter(Boolean).join('\n\n');
   return { subject, body, coverLetter };
 }
 

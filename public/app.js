@@ -841,69 +841,198 @@ function renderSettingsView(health) {
   renderProfiles();
 }
 
+function formatFileSize(bytes) {
+  if (!bytes || !Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected PDF file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function setProfileUploadStatus(msg, isError = false) {
+  const el = $('profileUploadStatus');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = isError ? '#dc2626' : '#059669';
+}
+
 function renderProfiles() {
   const profilesContainer = $('profilesListContainer');
   if (!profilesContainer) return;
   profilesContainer.innerHTML = profilesList.map(p => {
-    const d = p.details || {};
+    const prev = Array.isArray(p.previousVersions) ? p.previousVersions : [];
+    const prevHtml = prev.length ? `
+      <details class="profile-history">
+        <summary>Previous versions (${prev.length})</summary>
+        <ul>
+          ${prev.map(v => `
+            <li>
+              <span>${escapeHtml(v.displayName || v.resumeFile)}</span>
+              ${v.uploadedAt ? ` · <small>${escapeHtml(new Date(v.uploadedAt).toLocaleDateString())}</small>` : ''}
+              ${v.fileAvailable ? `
+                <a href="/api/profiles/${encodeURIComponent(p.id)}/pdf?version=${encodeURIComponent(v.resumeFile)}" target="_blank" rel="noopener">View</a>
+                <a href="/api/profiles/${encodeURIComponent(p.id)}/pdf?version=${encodeURIComponent(v.resumeFile)}&download=1">Download</a>
+              ` : ' <small>(file missing)</small>'}
+            </li>`).join('')}
+        </ul>
+      </details>` : '';
+
     return `
-    <div class="profile-preview-card">
-      <strong>${escapeHtml(p.name)}</strong>
-      <span>Attached PDF: <code>${escapeHtml(p.displayName || p.name + '.pdf')}</code></span>
-      <p>${d.verifiedAt ? `Details verified ${escapeHtml(new Date(d.verifiedAt).toLocaleDateString())}` : 'Candidate details need verification'}</p>
-      <button class="btn-secondary" type="button" data-review-pdf="${escapeHtml(p.id)}">Review PDF text</button>
-      <div data-pdf-review-result="${escapeHtml(p.id)}" aria-live="polite"></div>
-      <details><summary>Edit verified CV details</summary>
-        <form class="profile-form" data-profile-id="${escapeHtml(p.id)}">
-          <label>Candidate name<input name="name" value="${escapeHtml(d.name)}"></label>
-          <label>Phone<input name="phone" value="${escapeHtml(d.phone)}"></label>
-          <label>Email<input type="email" name="email" value="${escapeHtml(d.email)}"></label>
-          <label>LinkedIn URL<input type="url" name="linkedin" value="${escapeHtml(d.linkedin)}"></label>
-          <label>Skills from this CV, separated by commas<input name="skills" value="${escapeHtml((d.skills || []).join(', '))}"></label>
-          <label>Relevant project experience<textarea name="projectExperience">${escapeHtml(d.projectExperience)}</textarea></label>
-          <label class="checkbox-label"><input type="checkbox" name="verified" ${d.verifiedAt ? 'checked' : ''}> I verified these details against this CV</label>
-          <button class="btn-primary" type="submit">Save CV details</button>
-        </form>
-      </details>
-    </div>`;
+      <div class="profile-preview-card" data-profile-id="${escapeHtml(p.id)}">
+        <div class="profile-card-head">
+          <strong>${escapeHtml(p.name)}</strong>
+          <span class="profile-badge ${p.isCustom ? 'custom' : 'builtin'}">${p.isCustom ? 'Custom' : 'Built-in'}</span>
+        </div>
+        <span>PDF: <code>${escapeHtml(p.displayName || 'Not available')}</code>${p.sizeBytes ? ` · ${escapeHtml(formatFileSize(p.sizeBytes))}` : ''}</span>
+        <p>${p.fileAvailable ? 'File available' : 'File unavailable'}${p.updatedAt ? ` · Updated ${escapeHtml(new Date(p.updatedAt).toLocaleDateString())}` : ''}</p>
+        <div class="profile-card-actions">
+          ${p.fileAvailable ? `
+            <a class="btn-secondary" href="/api/profiles/${encodeURIComponent(p.id)}/pdf" target="_blank" rel="noopener">View CV</a>
+            <a class="btn-secondary" href="/api/profiles/${encodeURIComponent(p.id)}/pdf?download=1">Download CV</a>
+          ` : ''}
+          <label class="btn-secondary profile-replace-label">
+            Replace PDF
+            <input type="file" accept=".pdf,application/pdf" class="hidden-file-input" onchange="window.replaceProfilePdf('${escapeHtml(p.id)}', this)">
+          </label>
+          ${p.isCustom ? `<button type="button" class="btn-secondary btn-danger-outline" onclick="window.deleteCustomProfile('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">Delete</button>` : ''}
+        </div>
+        ${prevHtml}
+      </div>`;
   }).join('');
 }
 
-$('profilesListContainer')?.addEventListener('click', async event => {
-  const button = event.target.closest('[data-review-pdf]');
-  if (!button) return;
-  const result = button.parentElement.querySelector('[data-pdf-review-result]');
-  button.disabled = true;
-  result.textContent = 'Reading PDF…';
+$('createProfileForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('newProfileName')?.value.trim();
+  const file = $('newProfilePdf')?.files?.[0];
+  if (!name || name.length < 2) {
+    setProfileUploadStatus('Please enter a profile name (at least 2 characters).', true);
+    return;
+  }
+  if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
+    setProfileUploadStatus('Please choose a .pdf file.', true);
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    setProfileUploadStatus('PDF exceeds the 10 MB upload limit.', true);
+    return;
+  }
+  const btn = $('createProfileBtn');
+  if (btn) btn.disabled = true;
+  setProfileUploadStatus('Uploading and validating PDF…');
   try {
-    const review = await api(`/api/profiles/${encodeURIComponent(button.dataset.reviewPdf)}/review-pdf`);
-    const sections = [['Possible skills', review.skills], ['Experience excerpts', review.experienceLines],
-      ['Project excerpts', review.projectLines], ['Email addresses', review.emails], ['Phone numbers', review.phones], ['Review notes', review.warnings]];
-    result.innerHTML = sections.map(([label, values]) => `<p><strong>${escapeHtml(label)}</strong> ${escapeHtml((values || []).join(' · ') || 'None found')}</p>`).join('');
-  } catch (err) { result.textContent = err.message; }
-  finally { button.disabled = false; }
+    const dataBase64 = await readFileAsBase64(file);
+    await api('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify({ name, fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 })
+    });
+    e.target.reset();
+    await loadResource('profiles');
+    setProfileUploadStatus(`Created custom CV profile "${name}".`);
+    if (typeof showToast === 'function') showToast(`Created CV profile "${name}".`, 'success');
+  } catch (err) {
+    setProfileUploadStatus(err.message || 'Could not create CV profile.', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 
-$('profilesListContainer')?.addEventListener('submit', async event => {
-  const form = event.target.closest('.profile-form');
-  if (!form) return;
-  event.preventDefault();
-  const data = new FormData(form);
-  const body = Object.fromEntries(data);
-  body.skills = String(body.skills || '').split(',').map(s => s.trim()).filter(Boolean);
-  body.verified = data.has('verified');
-  const button = form.querySelector('button');
-  button.disabled = true;
+window.replaceProfilePdf = async (profileId, input) => {
+  const file = input?.files?.[0];
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    setProfileUploadStatus('Only .pdf files are allowed.', true);
+    input.value = '';
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    setProfileUploadStatus('PDF exceeds the 10 MB upload limit.', true);
+    input.value = '';
+    return;
+  }
+  setProfileUploadStatus('Replacing PDF and preserving previous version…');
   try {
-    const saved = await api(`/api/profiles/${encodeURIComponent(form.dataset.profileId)}`, { method: 'PUT', body: JSON.stringify(body) });
-    await refresh();
-    showToast(saved.recalculation?.pending ? 'CV details saved. Some rankings will be retried on refresh.' : 'CV details and rankings updated.', saved.recalculation?.pending ? 'error' : 'success');
-  } catch (err) { showToast(err.message, 'error'); }
-  finally { button.disabled = false; }
-});
+    const dataBase64 = await readFileAsBase64(file);
+    await api(`/api/profiles/${encodeURIComponent(profileId)}/pdf`, {
+      method: 'POST',
+      body: JSON.stringify({ fileName: file.name, mimeType: file.type || 'application/pdf', dataBase64 })
+    });
+    await loadResource('profiles');
+    setProfileUploadStatus('CV PDF updated. Previous version kept for historical applications.');
+    if (typeof showToast === 'function') showToast('CV PDF replaced successfully.', 'success');
+  } catch (err) {
+    setProfileUploadStatus(err.message || 'Could not replace PDF.', true);
+  } finally {
+    input.value = '';
+  }
+};
+
+window.deleteCustomProfile = async (profileId, name) => {
+  if (!window.confirm(`Delete custom CV profile "${name}"? Sent or scheduled applications using it cannot be deleted.`)) return;
+  try {
+    await api(`/api/profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+    await loadResource('profiles');
+    setProfileUploadStatus(`Deleted custom CV profile "${name}".`);
+    if (typeof showToast === 'function') showToast(`Deleted "${name}".`, 'success');
+  } catch (err) {
+    setProfileUploadStatus(err.message || 'Could not delete CV profile.', true);
+    if (typeof showToast === 'function') showToast(err.message, 'error');
+  }
+};
 
 // VALIDATION & PREVIEW HANDLERS
 let currentValidationResult = null;
+let extractionVersion = 0;
+let extractionTimer;
+let cachedSourceUrl = '';
+let cachedSourcePromise;
+function jobSourceFor(url) {
+  if (!url) return Promise.resolve({ status: 'Using pasted description.' });
+  if (url !== cachedSourceUrl) {
+    cachedSourceUrl = url;
+    cachedSourcePromise = readPublicJobPage(url);
+  }
+  return cachedSourcePromise;
+}
+async function previewJobExtraction() {
+  const version = ++extractionVersion;
+  const text = $('jobText').value.trim();
+  const url = $('sourceUrl').value.trim();
+  const status = $('extractionStatus');
+  const preview = $('extractionPreview');
+  if (!text && !url) { status.textContent = 'Paste a description to preview extracted details.'; preview.classList.add('hidden'); return; }
+  status.textContent = url ? 'Reading public page and extracting pasted details…' : 'Extracting job details…';
+  const source = await jobSourceFor(url);
+  if (version !== extractionVersion) return;
+  try {
+    const result = await api('/api/extract-job', { method: 'POST', body: JSON.stringify({ text, sourceText: source.text || '' }) });
+    if (version !== extractionVersion) return;
+    const p = result.parsed || {};
+    const d = p.details || {};
+    const rows = [['Job title', p.title], ['Company', p.company], ['Recruiter', d.recruiterName], ['Email', p.email],
+      ['Location', p.location], ['Work mode', d.workMode], ['Experience', p.experience], ['Required skills', p.requiredSkills],
+      ['Preferred skills', p.preferredSkills], ['Responsibilities', d.responsibilities], ['Education', d.education],
+      ['Languages', d.categories?.languages], ['Frameworks and libraries', d.categories?.frameworks],
+      ['Databases', d.categories?.databases], ['Cloud and deployment', d.categories?.cloud],
+      ['Domain keywords', d.domainKeywords], ['Application instructions', d.instructions]];
+    preview.innerHTML = rows.map(([label, value]) => `<div class="validation-param"><div class="validation-param-label">${escapeHtml(label)}</div><div class="validation-param-val">${escapeHtml(Array.isArray(value) ? value.join(' · ') || 'Not specified' : value || 'Not specified')}</div></div>`).join('');
+    preview.classList.remove('hidden');
+    status.textContent = [source.status, 'Extraction ready.', ...(result.warnings || [])].join(' ');
+  } catch (err) { if (version === extractionVersion) status.textContent = `Could not preview details. ${err.message}`; }
+}
+for (const id of ['jobText', 'sourceUrl']) $(id)?.addEventListener('input', () => {
+  ++extractionVersion;
+  clearTimeout(extractionTimer);
+  extractionTimer = setTimeout(previewJobExtraction, 500);
+});
 
 $('validateBtn')?.addEventListener('click', async () => {
   const errBox = $('quickError');
@@ -921,12 +1050,13 @@ $('validateBtn')?.addEventListener('click', async () => {
   $('validateBtn').innerHTML = '<span>Validating...</span>';
 
   try {
+    const source = await jobSourceFor($('sourceUrl').value.trim());
     const res = await api('/api/validate', {
       method: 'POST',
-      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim() })
+      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' })
     });
 
-    currentValidationResult = { text, sourceUrl: $('sourceUrl').value.trim(), ...res };
+    currentValidationResult = { text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '', ...res };
     renderValidationPreview(res);
   } catch (err) {
     $('validationPreview').classList.add('hidden');
@@ -1005,7 +1135,8 @@ $('approveValidationBtn')?.addEventListener('click', async () => {
       method: 'POST',
       body: JSON.stringify({
         text: currentValidationResult.text,
-        sourceUrl: currentValidationResult.sourceUrl
+        sourceUrl: currentValidationResult.sourceUrl,
+        sourceText: currentValidationResult.sourceText
       })
     });
     $('validationPreview').classList.add('hidden');
@@ -1038,9 +1169,10 @@ $('analyzeBtn').addEventListener('click', async () => {
   $('analyzeBtn').innerHTML = '<span>Validating & Saving...</span>';
 
   try {
+    const source = await jobSourceFor($('sourceUrl').value.trim());
     const job = await api('/api/analyze', {
       method: 'POST',
-      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim() })
+      body: JSON.stringify({ text, sourceUrl: $('sourceUrl').value.trim(), sourceText: source.text || '' })
     });
     $('jobText').value = '';
     $('sourceUrl').value = '';
@@ -1069,6 +1201,10 @@ $('refreshBtn')?.addEventListener('click', refresh);
 
 // EMAIL MODAL LOGIC
 let draftGeneration = 0;
+let draftProfileId = '';
+let draftBaseline = '';
+let draftHasSavedContent = false;
+function draftContents() { return JSON.stringify(['emailSubject', 'emailBody', 'coverLetter'].map(id => $(id).value)); }
 window.openEmailModal = async id => {
   const j = jobs.find(x => x.id === id);
   if (!j) return;
@@ -1085,6 +1221,9 @@ window.openEmailModal = async id => {
   $('emailSubject').value = j.emailDraft?.subject || '';
   $('emailBody').value = j.emailDraft?.body || '';
   $('coverLetter').value = j.emailDraft?.coverLetter || '';
+  draftProfileId = $('profileSelect').value;
+  draftBaseline = draftContents();
+  draftHasSavedContent = Boolean(j.emailDraft?.subject || j.emailDraft?.body || j.emailDraft?.coverLetter);
 
   setAttachmentLabel();
   $('modalError').classList.add('hidden');
@@ -1100,7 +1239,7 @@ window.openEmailModal = async id => {
   }
 
   activateDialog('modal', '#toEmail');
-  if (!j.emailDraft?.coverLetter) await generateDraft(id, $('profileSelect').value);
+  if (!j.emailDraft?.subject && !j.emailDraft?.body) await generateDraft(id, $('profileSelect').value);
 };
 
 function setAttachmentLabel() {
@@ -1122,21 +1261,32 @@ async function generateDraft(jobId, targetId) {
     $('emailSubject').value = res.subject || '';
     $('emailBody').value = res.body || '';
     $('coverLetter').value = res.coverLetter || '';
+    draftProfileId = targetId;
+    draftBaseline = draftContents();
+    return true;
   } catch (err) {
     if (generation === draftGeneration) {
-      $('emailSubject').value = '';
-      $('emailBody').value = '';
-      $('coverLetter').value = '';
       showToast(`Could not generate draft. ${err.message}`, 'error');
     }
+    return false;
   } finally {
     if (generation === draftGeneration) fields.forEach(id => { $(id).disabled = false; });
   }
 }
 
 $('profileSelect').addEventListener('change', async () => {
+  const selected = $('profileSelect').value;
+  if ((draftHasSavedContent || draftContents() !== draftBaseline) && !window.confirm('Replace your current draft with a draft for this CV?')) {
+    $('profileSelect').value = draftProfileId;
+    return;
+  }
   setAttachmentLabel();
-  if (currentJobId) await generateDraft(currentJobId, $('profileSelect').value);
+  if (currentJobId && !(await generateDraft(currentJobId, selected))) { $('profileSelect').value = draftProfileId; setAttachmentLabel(); }
+});
+$('regenerateDraftBtn')?.addEventListener('click', async () => {
+  if (!currentJobId) return;
+  if ((draftHasSavedContent || draftContents() !== draftBaseline) && !window.confirm('Replace your current draft with a new generated draft?')) return;
+  await generateDraft(currentJobId, $('profileSelect').value);
 });
 
 $('saveDraftBtn').addEventListener('click', async () => {
@@ -1149,6 +1299,8 @@ $('saveDraftBtn').addEventListener('click', async () => {
     }) });
     const index = jobs.findIndex(j => j.id === currentJobId);
     if (index >= 0) jobs[index] = { ...jobs[index], ...saved };
+    draftBaseline = draftContents();
+    draftHasSavedContent = true;
     showToast('Application draft saved.', 'success');
   } catch (err) { showToast(err.message, 'error'); }
   finally { $('saveDraftBtn').disabled = false; }

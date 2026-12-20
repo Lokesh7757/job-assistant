@@ -1900,6 +1900,19 @@ textarea:focus-visible, [tabindex="-1"]:focus-visible {
 .status-tag, .score-badge, .rec-score-pill, .counter-badge { white-space: nowrap; }
 .profile-preview-card { border-radius: var(--radius-md); min-width: 0; }
 .setting-card, .profile-preview-card { padding: 18px; }
+.profile-upload-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 10px; }
+.profile-upload-row label { display: flex; flex-direction: column; gap: 6px; flex: 1 1 200px; min-width: 0; font-size: 0.85rem; }
+.profile-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.profile-badge { font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #e2e8f0; color: #334155; }
+.profile-badge.custom { background: #dbeafe; color: #1d4ed8; }
+.profile-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.profile-replace-label { cursor: pointer; display: inline-flex; align-items: center; }
+.hidden-file-input { display: none; }
+.btn-danger-outline { border-color: #fca5a5; color: #b91c1c; }
+.profile-history { margin-top: 10px; font-size: 0.82rem; color: #475569; }
+.profile-history summary { cursor: pointer; font-weight: 500; }
+.profile-history ul { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.profile-history a { margin-left: 6px; }
 .btn-primary, .btn-secondary, .btn-danger, .btn-muted, .segment-btn, .chip-btn, .btn-close, .btn-text {
   min-height: 44px;
 }

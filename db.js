@@ -36,6 +36,7 @@ const JobSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
   source: { type: String, default: 'manual' },
   sourceUrl: { type: String, default: '' },
+  originalSourceUrl: String,
   parsed: {
     title: String,
     company: String,
@@ -48,6 +49,7 @@ const JobSchema = new mongoose.Schema({
     skills: [String],
     requiredSkills: [String],
     preferredSkills: [String],
+    details: mongoose.Schema.Types.Mixed,
     raw: String
   },
   ranking: { type: [mongoose.Schema.Types.Mixed], default: [] },
@@ -166,12 +168,21 @@ const SystemHealthSchema = new mongoose.Schema({
 
 const CandidateProfileSchema = new mongoose.Schema({
   profileId: { type: String, required: true, unique: true, index: true },
+  isCustom: Boolean,
+  profileName: String,
+  resumeFile: String,
+  displayName: String,
   name: String,
   phone: String,
   email: String,
   linkedin: String,
   skills: [String],
   projectExperience: String,
+  experienceSummary: String,
+  checksum: String,
+  sizeBytes: Number,
+  uploadedAt: Date,
+  previousVersions: { type: [mongoose.Schema.Types.Mixed], default: [] },
   verifiedAt: Date
 }, { timestamps: true, autoIndex: false });
 
@@ -691,6 +702,19 @@ const db = {
     local.candidateProfiles[profile.profileId] = { ...profile, updatedAt: new Date().toISOString() };
     writeLocalData(local);
     return local.candidateProfiles[profile.profileId];
+  },
+
+  async deleteCandidateProfile(profileId) {
+    if (isMongoConnected) {
+      return CandidateProfile.deleteOne({ profileId });
+    }
+    const local = readLocalData();
+    if (local.candidateProfiles && Object.prototype.hasOwnProperty.call(local.candidateProfiles, profileId)) {
+      delete local.candidateProfiles[profileId];
+      writeLocalData(local);
+      return { deletedCount: 1 };
+    }
+    return { deletedCount: 0 };
   },
 
   async addApplication(appData) {

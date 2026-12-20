@@ -7,6 +7,17 @@ const nodemailer = require('nodemailer');
 const { initDatabase, db } = require('./db');
 const { getPipeline, updatePipeline, TRANSITIONS } = require('./applicationPipeline');
 const { refreshSavedRankings } = require('./rankingRefresh');
+const { extractJobDetails, mergeJobDetails, isValidJobUrl } = require('./jobDetails');
+const {
+  isValidProfileId,
+  slugifyProfileId,
+  sanitizeDisplayFilename,
+  isPathInsideDir,
+  resolveSafeFileInDir,
+  decodeBase64Pdf,
+  storePdfSafely
+} = require('./cvStorage');
+const pdfUploadJson = express.json({ limit: '15mb' });
 let smtpTransportFactory = options => nodemailer.createTransport(options);
 const DEFAULT_MAX_CONFIRMED_RETRIES = 2;
 
@@ -126,33 +137,76 @@ app.use('/api', async (req, res, next) => {
   }
 });
 
-function resolveResumePath(profile) {
+async function getAllProfiles() {
+  const detailsList = await db.getCandidateProfiles();
+  const byId = new Map(detailsList.map(d => [d.profileId, d]));
+
+  const builtIn = PROFILES.map(p => {
+    const saved = byId.get(p.id) || {};
+    return {
+      ...p,
+      isCustom: false,
+      resumeFile: saved.resumeFile || p.resumeFile,
+      displayName: saved.displayName || p.displayName || saved.resumeFile || p.resumeFile,
+      checksum: saved.checksum || null,
+      sizeBytes: saved.sizeBytes || null,
+      uploadedAt: saved.uploadedAt || null,
+      previousVersions: Array.isArray(saved.previousVersions) ? saved.previousVersions : [],
+      details: saved
+    };
+  });
+
+  const custom = detailsList
+    .filter(d => d.isCustom && d.profileId && d.profileName && !PROFILES.some(base => base.id === d.profileId))
+    .map(d => ({
+      id: d.profileId,
+      name: d.profileName,
+      isCustom: true,
+      resumeFile: d.resumeFile || '',
+      displayName: d.displayName || d.resumeFile || `${d.profileName}.pdf`,
+      checksum: d.checksum || null,
+      sizeBytes: d.sizeBytes || null,
+      uploadedAt: d.uploadedAt || null,
+      previousVersions: Array.isArray(d.previousVersions) ? d.previousVersions : [],
+      details: d
+    }));
+
+  return [...builtIn, ...custom];
+}
+
+function resolveResumePath(profile, preferredResumeFile = null) {
   if (!profile) return null;
+
+  if (preferredResumeFile) {
+    const pinned = resolveSafeFileInDir(RESUMES_DIR, preferredResumeFile);
+    if (pinned) return pinned;
+  }
+
   const candidates = [
     profile.resumeFile,
     `${profile.id}.pdf`,
-    profile.displayName,
-    'Lokesh_Khankari.pdf'
+    profile.displayName
   ];
+  if (!profile.isCustom) {
+    candidates.push('Lokesh_Khankari.pdf');
+  }
 
   for (const filename of candidates) {
     if (!filename) continue;
-    const resolved = path.resolve(RESUMES_DIR, filename);
-    if (resolved.startsWith(RESUMES_DIR) && fs.existsSync(resolved)) {
-      return resolved;
-    }
+    const resolved = resolveSafeFileInDir(RESUMES_DIR, filename);
+    if (resolved) return resolved;
   }
 
-  try {
-    const files = fs.readdirSync(RESUMES_DIR);
-    const match = files.find(f => f.toLowerCase().includes(profile.id) && f.endsWith('.pdf'));
-    if (match) {
-      const resolved = path.resolve(RESUMES_DIR, match);
-      if (resolved.startsWith(RESUMES_DIR) && fs.existsSync(resolved)) {
-        return resolved;
+  if (!profile.isCustom && isValidProfileId(profile.id)) {
+    try {
+      const files = fs.readdirSync(RESUMES_DIR);
+      const match = files.find(f => f.toLowerCase().includes(profile.id) && f.toLowerCase().endsWith('.pdf'));
+      if (match) {
+        const resolved = resolveSafeFileInDir(RESUMES_DIR, match);
+        if (resolved) return resolved;
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   return null;
 }
@@ -178,19 +232,14 @@ function sanitizeLocation(loc = '') {
   return loc.replace(/^s\s*[:\-–]\s*/i, '').replace(/[|•].*$/, '').trim();
 }
 
-function parseJob(raw) {
+function parseJob(raw, sourceText = '') {
   const text = cleanText(raw);
 
-  const rawTitle = firstMatch(text, /(?:hiring|looking for|opening for|vacancy(?: for)?|role|position|job title)\s*[:\-–|]?\s*([^\n!|•]{3,90})/i);
-  const title = sanitizeJobTitle(rawTitle, text);
-
-  const rawCompany = firstMatch(text, /(?:🏢|company|organization|organisation|client)\s*[:\-–]?\s*([^\n|•]+)/i);
-  const company = rawCompany.replace(/^[^\w\s]+/u, '').trim();
-
-  const rawLoc = firstMatch(text, /(?:📍|locations?|based in|work location)\s*[:\-–]?\s*([^\n|•]+)/i);
-  const location = sanitizeLocation(rawLoc);
-
-  const experience = firstMatch(text, /(?:💼|experience|exp)\s*[:\-–]?\s*([^\n|•]+)/i).replace(/^[^\w\s]+/u, '').trim();
+  const primary = extractJobDetails(text);
+  const secondary = extractJobDetails(sourceText);
+  const { details, conflicts } = mergeJobDetails(primary, secondary);
+  const title = details.title ? sanitizeJobTitle(details.title, '') : '';
+  const experience = details.experience || text.match(/💼\s*([^\n|•]+)/)?.[1]?.trim() || '';
   const salary = firstMatch(text, /(?:💰|salary|ctc|budget|pay)\s*[:\-–]?\s*([^\n|•]+)/i).replace(/^[^\w\s]+/u, '').trim();
 
   const email = firstMatch(text, /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
@@ -206,19 +255,19 @@ function parseJob(raw) {
   const { requiredSkills, preferredSkills, allSkills } = separateRequiredAndPreferredSkills(text, title);
   const roleClassification = classifyRole(title, text);
   const mandatoryCheck = checkMandatoryRequirements({ experience, raw: text });
-
   return {
     title,
-    company,
-    location,
+    company: details.company,
+    location: sanitizeLocation(details.location),
     experience,
     salary,
-    email,
+    email: details.email || email,
     url,
     linkedinUrl,
-    skills: allSkills,
-    requiredSkills,
-    preferredSkills,
+    skills: details.skills.length ? details.skills : allSkills,
+    requiredSkills: details.requiredSkills.length ? details.requiredSkills : requiredSkills,
+    preferredSkills: details.preferredSkills.length ? details.preferredSkills : preferredSkills,
+    details: { ...details, conflicts },
     unmetRequirements: mandatoryCheck.unmetRequirements,
     roleClassification: roleClassification.category,
     roleLabel: roleClassification.label,
@@ -295,8 +344,9 @@ function buildJobFingerprint(parsed = {}, canonicalUrl = '') {
   return rawFp;
 }
 
-async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
-  const parsed = parseJob(raw);
+async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText = '') {
+  if (!isValidJobUrl(sourceUrl)) throw new Error('Enter a valid HTTP or HTTPS job URL.');
+  const parsed = parseJob(raw, sourceText);
   const validation = validateJobDescription(raw, sourceUrl, parsed);
 
   if (!validation.isValid) {
@@ -307,14 +357,15 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
 
   const ranking = await scoreProfiles(parsed);
   const chosen = ranking[0];
-  const profile = PROFILES.find(p => p.id === chosen.id) || PROFILES[0];
+  const allProfiles = await getAllProfiles();
+  const profile = allProfiles.find(p => p.id === chosen.id) || allProfiles[0];
   const email = await buildEmail(parsed, chosen);
 
   // Determine the best LinkedIn URL: sourceUrl passed by caller takes priority
   const isLinkedIn = u => /linkedin\.com/i.test(u);
   const candidateUrl = isLinkedIn(sourceUrl) ? sourceUrl
     : (parsed.linkedinUrl || sourceUrl || parsed.url || '');
-  const canonicalUrl = isLinkedIn(candidateUrl) ? normalizeJobUrl(candidateUrl) : candidateUrl;
+  const canonicalUrl = candidateUrl ? normalizeJobUrl(candidateUrl) : '';
 
   const fingerprint = buildJobFingerprint(parsed, canonicalUrl);
 
@@ -334,6 +385,7 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '') {
     createdAt: new Date().toISOString(),
     source,
     sourceUrl: canonicalUrl,
+    originalSourceUrl: sourceUrl,
     linkedinUrl: isLinkedIn(parsed.linkedinUrl) ? normalizeJobUrl(parsed.linkedinUrl)
       : (isLinkedIn(sourceUrl) ? normalizeJobUrl(sourceUrl) : ''),
     parsed,
@@ -399,10 +451,12 @@ async function sendEmailForJob(job, customData = {}) {
     throw new Error('Email subject and body are required.');
   }
 
-  const profile = PROFILES.find(p => p.id === targetProfileId) || PROFILES.find(p => p.id === 'fullstack');
-  const safeResumePath = resolveResumePath(profile);
+  const allProfiles = await getAllProfiles();
+  const profile = allProfiles.find(p => p.id === targetProfileId) || allProfiles.find(p => p.id === 'fullstack') || allProfiles[0];
+  const keepHistoricalFile = Boolean(job.selectedResumeFile && (!customData.profileId || customData.profileId === job.selectedProfileId));
+  const safeResumePath = resolveResumePath(profile, keepHistoricalFile ? job.selectedResumeFile : null);
 
-  if (!safeResumePath || !safeResumePath.startsWith(RESUMES_DIR) || !fs.existsSync(safeResumePath)) {
+  if (!safeResumePath || !isPathInsideDir(RESUMES_DIR, safeResumePath) || !fs.existsSync(safeResumePath)) {
     throw new Error('Selected CV PDF was not found in resumes folder.');
   }
 
@@ -513,6 +567,7 @@ async function sendEmailForJob(job, customData = {}) {
     title: job.parsed?.title || 'Not specified',
     recipient: rawTo,
     profileId: profile.id,
+    selectedResumeFile: path.basename(safeResumePath),
     status: 'Email sent',
     sentAt: new Date().toISOString(),
     messageId: info.messageId
@@ -629,12 +684,12 @@ async function dispatchDueScheduledJobs(options = {}) {
 let schedulerRunning = false;
 let schedulerInterval = null;
 function startEmailScheduler() {
+  if (!db.isInitialized()) {
+    throw new Error('SCHEDULER_INIT_ERROR: Cannot start email scheduler before database initialization succeeds.');
+  }
   if (isSchedulerDisabled()) {
     console.log('⏸️ Background email scheduler disabled (scheduler-disabled mode).');
     return false;
-  }
-  if (!db.isInitialized()) {
-    throw new Error('SCHEDULER_INIT_ERROR: Cannot start email scheduler before database initialization succeeds.');
   }
   if (schedulerRunning) return false;
   schedulerRunning = true;
@@ -667,15 +722,195 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/profiles', async (_req, res) => {
   try {
-    const details = await db.getCandidateProfiles();
-    res.json(PROFILES.map(p => ({ id: p.id, name: p.name, displayName: p.displayName, details: details.find(d => d.profileId === p.id) || {} })));
+    const profiles = await getAllProfiles();
+    res.json(profiles.map(p => {
+      const file = resolveResumePath(p);
+      const stat = file ? fs.statSync(file) : null;
+      const previousVersions = (p.previousVersions || []).map(v => ({
+        resumeFile: v.resumeFile,
+        displayName: v.displayName || v.resumeFile,
+        uploadedAt: v.uploadedAt || v.replacedAt || null,
+        sizeBytes: v.sizeBytes || null,
+        fileAvailable: Boolean(resolveSafeFileInDir(RESUMES_DIR, v.resumeFile))
+      }));
+      return {
+        id: p.id,
+        name: p.name,
+        isCustom: Boolean(p.isCustom),
+        resumeFile: p.resumeFile || (file ? path.basename(file) : ''),
+        displayName: p.displayName || (file ? path.basename(file) : ''),
+        fileAvailable: Boolean(stat),
+        sizeBytes: p.sizeBytes || stat?.size || null,
+        updatedAt: p.uploadedAt || stat?.mtime || null,
+        previousVersions,
+        details: p.details || {}
+      };
+    }));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/profiles', pdfUploadJson, async (req, res) => {
+  try {
+    const name = cleanText(req.body?.name);
+    const fileName = req.body?.fileName;
+    const mimeType = req.body?.mimeType || '';
+    const buffer = decodeBase64Pdf(req.body?.dataBase64);
+
+    if (!name || name.length < 2 || name.length > 80) {
+      return res.status(400).json({ error: 'Profile name must be between 2 and 80 characters.' });
+    }
+    if (!buffer) {
+      return res.status(400).json({ error: 'A valid base64-encoded PDF file is required.' });
+    }
+
+    const profileId = slugifyProfileId(name);
+    const stored = await storePdfSafely(RESUMES_DIR, profileId, { fileName, mimeType, buffer });
+
+    const record = {
+      profileId,
+      isCustom: true,
+      profileName: name,
+      resumeFile: stored.resumeFile,
+      displayName: stored.displayName,
+      checksum: stored.checksum,
+      sizeBytes: stored.sizeBytes,
+      uploadedAt: stored.uploadedAt,
+      previousVersions: [],
+      skills: [],
+      verifiedAt: null
+    };
+    const saved = await db.saveCandidateProfile(record);
+
+    let recalculation;
+    try { recalculation = await refreshSavedRankings(db); }
+    catch { recalculation = { pending: true }; }
+
+    res.status(201).json({
+      id: profileId,
+      name,
+      isCustom: true,
+      resumeFile: saved.resumeFile,
+      displayName: saved.displayName,
+      fileAvailable: true,
+      sizeBytes: saved.sizeBytes,
+      updatedAt: saved.uploadedAt,
+      previousVersions: [],
+      details: saved,
+      recalculation
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.post('/api/profiles/:id/pdf', pdfUploadJson, async (req, res) => {
+  const profileId = req.params.id;
+  if (!isValidProfileId(profileId)) return res.status(400).json({ error: 'Invalid CV profile ID.' });
+  try {
+    const profiles = await getAllProfiles();
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile) return res.status(404).json({ error: 'Unknown CV profile.' });
+
+    const buffer = decodeBase64Pdf(req.body?.dataBase64);
+    if (!buffer) return res.status(400).json({ error: 'A valid base64-encoded PDF file is required.' });
+
+    const stored = await storePdfSafely(RESUMES_DIR, profileId, {
+      fileName: req.body?.fileName,
+      mimeType: req.body?.mimeType || '',
+      buffer
+    });
+
+    const previousVersions = Array.isArray(profile.previousVersions) ? [...profile.previousVersions] : [];
+    const currentFile = resolveResumePath(profile);
+    const currentFileName = profile.resumeFile || (currentFile ? path.basename(currentFile) : '');
+    if (currentFileName && currentFileName !== stored.resumeFile) {
+      let currentStat = null;
+      try { currentStat = currentFile ? fs.statSync(currentFile) : null; } catch {}
+      previousVersions.unshift({
+        resumeFile: currentFileName,
+        displayName: profile.displayName || currentFileName,
+        checksum: profile.checksum || null,
+        sizeBytes: profile.sizeBytes || currentStat?.size || null,
+        uploadedAt: profile.uploadedAt || currentStat?.mtime || null,
+        replacedAt: new Date().toISOString()
+      });
+    }
+
+    const updated = {
+      ...profile.details,
+      profileId,
+      isCustom: Boolean(profile.isCustom),
+      profileName: profile.isCustom ? profile.name : undefined,
+      resumeFile: stored.resumeFile,
+      displayName: stored.displayName,
+      checksum: stored.checksum,
+      sizeBytes: stored.sizeBytes,
+      uploadedAt: stored.uploadedAt,
+      previousVersions: previousVersions.slice(0, 20)
+    };
+    const saved = await db.saveCandidateProfile(updated);
+
+    let recalculation;
+    try { recalculation = await refreshSavedRankings(db); }
+    catch { recalculation = { pending: true }; }
+
+    res.json({
+      id: profileId,
+      name: profile.name,
+      isCustom: Boolean(profile.isCustom),
+      resumeFile: saved.resumeFile,
+      displayName: saved.displayName,
+      fileAvailable: true,
+      sizeBytes: saved.sizeBytes,
+      updatedAt: saved.uploadedAt,
+      previousVersions: saved.previousVersions || [],
+      recalculation
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+app.get('/api/profiles/:id/pdf', async (req, res) => {
+  const profileId = req.params.id;
+  if (!isValidProfileId(profileId)) return res.status(400).json({ error: 'Invalid CV profile ID.' });
+  try {
+    const profiles = await getAllProfiles();
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile) return res.status(404).json({ error: 'CV PDF not found.' });
+
+    let file = null;
+    let downloadName = profile.displayName || `${profile.id}.pdf`;
+    const requestedVersion = typeof req.query.version === 'string' ? req.query.version.trim() : '';
+    if (requestedVersion) {
+      const match = (profile.previousVersions || []).find(v => v.resumeFile === requestedVersion);
+      if (!match && requestedVersion !== profile.resumeFile) {
+        return res.status(404).json({ error: 'Requested PDF version not found for this profile.' });
+      }
+      file = resolveSafeFileInDir(RESUMES_DIR, requestedVersion);
+      downloadName = match?.displayName || profile.displayName || path.basename(requestedVersion);
+    } else {
+      file = resolveResumePath(profile);
+      if (file) downloadName = profile.displayName || path.basename(file);
+    }
+    if (!file) return res.status(404).json({ error: 'CV PDF not found.' });
+
+    const safeDownloadName = sanitizeDisplayFilename(downloadName);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', 'application/pdf');
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeDownloadName.replace(/"/g, '')}"`);
+    return res.sendFile(file);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.get('/api/profiles/:id/review-pdf', async (req, res) => {
-  const profile = PROFILES.find(p => p.id === req.params.id);
-  if (!profile) return res.status(404).json({ error: 'Unknown CV profile.' });
+  const profileId = req.params.id;
+  if (!isValidProfileId(profileId)) return res.status(400).json({ error: 'Invalid CV profile ID.' });
   try {
+    const profiles = await getAllProfiles();
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile) return res.status(404).json({ error: 'Unknown CV profile.' });
     const { reviewPdf } = require('./pdfReview');
     const file = resolveResumePath(profile);
     if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'CV PDF not found.' });
@@ -684,21 +919,68 @@ app.get('/api/profiles/:id/review-pdf', async (req, res) => {
 });
 
 app.put('/api/profiles/:id', async (req, res) => {
-  if (!PROFILES.some(p => p.id === req.params.id)) return res.status(404).json({ error: 'Unknown CV profile.' });
+  const profileId = req.params.id;
+  if (!isValidProfileId(profileId)) return res.status(400).json({ error: 'Invalid CV profile ID.' });
   try {
+    const profiles = await getAllProfiles();
+    const existing = profiles.find(p => p.id === profileId);
+    if (!existing) return res.status(404).json({ error: 'Unknown CV profile.' });
+
     const input = req.body || {};
-    const fields = ['name', 'phone', 'email', 'linkedin', 'projectExperience'];
+    const fields = ['name', 'phone', 'email', 'linkedin', 'projectExperience', 'experienceSummary'];
     if (fields.some(key => input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 5000)) ||
         !Array.isArray(input.skills) || input.skills.some(s => typeof s !== 'string' || s.length > 80) || input.skills.length > 50) {
       return res.status(400).json({ error: 'Invalid profile details.' });
     }
-    const profile = { profileId: req.params.id, ...Object.fromEntries(fields.map(key => [key, cleanText(input[key])])),
-      skills: [...new Set(input.skills.map(cleanText).filter(Boolean))], verifiedAt: input.verified === true ? new Date() : null };
+    const nextProfileName = existing.isCustom && typeof input.profileName === 'string' && cleanText(input.profileName)
+      ? cleanText(input.profileName).slice(0, 80)
+      : existing.name;
+
+    const profile = {
+      ...existing.details,
+      profileId,
+      isCustom: Boolean(existing.isCustom),
+      ...(existing.isCustom ? { profileName: nextProfileName } : {}),
+      resumeFile: existing.resumeFile,
+      displayName: existing.displayName,
+      checksum: existing.checksum || undefined,
+      sizeBytes: existing.sizeBytes || undefined,
+      uploadedAt: existing.uploadedAt || undefined,
+      previousVersions: existing.previousVersions || [],
+      ...Object.fromEntries(fields.map(key => [key, cleanText(input[key])])),
+      skills: [...new Set(input.skills.map(cleanText).filter(Boolean))],
+      verifiedAt: input.verified === true ? new Date() : null
+    };
     const saved = await db.saveCandidateProfile(profile);
     let recalculation;
     try { recalculation = await refreshSavedRankings(db); }
     catch { recalculation = { pending: true }; }
     res.json({ ...saved, recalculation });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/profiles/:id', async (req, res) => {
+  const profileId = req.params.id;
+  if (!isValidProfileId(profileId)) return res.status(400).json({ error: 'Invalid CV profile ID.' });
+  try {
+    if (PROFILES.some(p => p.id === profileId)) {
+      return res.status(400).json({ error: 'Built-in CV profiles cannot be deleted. You can replace their PDF instead.' });
+    }
+    const profiles = await getAllProfiles();
+    const existing = profiles.find(p => p.id === profileId);
+    if (!existing) return res.status(404).json({ error: 'Unknown CV profile.' });
+
+    const jobs = await db.getAllJobs();
+    const inUse = jobs.some(j => j.selectedProfileId === profileId && (j.status === 'Email sent' || j.status === 'Scheduled' || j.sentAt));
+    if (inUse) {
+      return res.status(409).json({ error: 'This custom profile is linked to a sent or scheduled application and cannot be deleted.' });
+    }
+
+    await db.deleteCandidateProfile(profileId);
+    let recalculation;
+    try { recalculation = await refreshSavedRankings(db); }
+    catch { recalculation = { pending: true }; }
+    res.json({ ok: true, deletedId: profileId, recalculation });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -740,11 +1022,22 @@ app.get('/api/scheduled', async (_req, res) => {
   }
 });
 
+app.post('/api/extract-job', (req, res) => {
+  const parsed = parseJob(cleanText(req.body?.text), cleanText(req.body?.sourceText));
+  const warnings = parsed.details.conflicts.map(key => `The page and pasted description disagree about ${key}. The pasted information was kept.`);
+  const missing = [['title', parsed.title], ['company', parsed.company], ['recruiter email', parsed.email],
+    ['location', parsed.location], ['experience', parsed.experience], ['technical skills', parsed.skills]]
+    .filter(([, value]) => !value || (Array.isArray(value) && !value.length)).map(([label]) => label);
+  if (missing.length) warnings.push(`Not specified: ${missing.join(', ')}.`);
+  res.json({ parsed, warnings });
+});
+
 app.post('/api/validate', async (req, res) => {
   const raw = cleanText(req.body?.text);
   const sourceUrl = cleanText(req.body?.sourceUrl);
+  if (!isValidJobUrl(sourceUrl)) return res.status(400).json({ error: 'Enter a valid HTTP or HTTPS job URL.' });
 
-  const parsed = parseJob(raw);
+  const parsed = parseJob(raw, cleanText(req.body?.sourceText));
   const validation = validateJobDescription(raw, sourceUrl, parsed);
 
   if (!validation.isValid) {
@@ -790,7 +1083,7 @@ app.post('/api/analyze', async (req, res) => {
     return res.status(400).json({ error: 'Please paste a job post with at least a few details.' });
   }
   try {
-    const job = await analyzeAndSave(raw, 'manual', cleanText(req.body?.sourceUrl));
+    const job = await analyzeAndSave(raw, 'manual', cleanText(req.body?.sourceUrl), cleanText(req.body?.sourceText));
     res.json(job);
   } catch (e) {
     res.status(400).json({ error: e.message || 'Failed to analyze job post.' });
@@ -803,7 +1096,7 @@ app.post('/api/jobs/:id/email', async (req, res) => {
     if (!job) return res.status(404).json({ error: 'Job not found.' });
 
     const targetProfileId = cleanText(req.body.profileId) || job.selectedProfileId;
-    const profile = PROFILES.find(p => p.id === targetProfileId);
+    const profile = (await getAllProfiles()).find(p => p.id === targetProfileId);
     if (!profile) return res.status(400).json({ error: 'Unknown CV profile.' });
 
     const ranking = (job.ranking || []).find(p => p.id === profile.id) || { id: profile.id, matched: [] };
@@ -863,7 +1156,8 @@ app.post('/api/jobs/:id/schedule', async (req, res) => {
     }
 
     const profileId = cleanText(req.body.profileId) || job.selectedProfileId;
-    const profile = PROFILES.find(p => p.id === profileId) || PROFILES[0];
+    const allProfiles = await getAllProfiles();
+    const profile = allProfiles.find(p => p.id === profileId) || allProfiles[0];
 
     job.status = 'Scheduled';
     job.scheduledAt = scheduledDate.toISOString();
@@ -993,6 +1287,8 @@ app.put('/api/jobs/:id', async (req, res) => {
     if (b.recipient !== undefined) job.recipient = cleanText(b.recipient);
     if (b.url !== undefined) {
       const newUrl = cleanText(b.url);
+      if (!isValidJobUrl(newUrl)) return res.status(400).json({ error: 'Enter a valid HTTP or HTTPS job URL.' });
+      job.originalSourceUrl = newUrl;
       const canonicalNewUrl = /linkedin\.com/i.test(newUrl) ? normalizeJobUrl(newUrl) : newUrl;
       job.parsed.url = canonicalNewUrl;
       // If this looks like a LinkedIn URL, also store it as the canonical LinkedIn URL
@@ -1015,7 +1311,7 @@ app.put('/api/jobs/:id', async (req, res) => {
     const chosenProfile = newRanking.find(p => p.id === job.selectedProfileId) || newRanking[0];
     job.selectedProfileId = chosenProfile.id;
     job.selectedResumeFile = chosenProfile.resumeFile;
-    job.emailDraft = await buildEmail(job.parsed, chosenProfile);
+    if (!job.emailDraft?.subject && !job.emailDraft?.body) job.emailDraft = await buildEmail(job.parsed, chosenProfile);
 
     // Update fingerprint — use LinkedIn URL as canonical when available
     const canonicalUrl = job.linkedinUrl || job.parsed.url || job.sourceUrl || '';
@@ -1261,7 +1557,8 @@ app.post('/api/jobs/:id/generate-email', async (req, res) => {
     if (!job) return res.status(404).json({ error: 'Job not found.' });
 
     const targetProfileId = cleanText(req.body.profileId) || job.selectedProfileId;
-    const profile = PROFILES.find(p => p.id === targetProfileId) || PROFILES[0];
+    const allProfiles = await getAllProfiles();
+    const profile = allProfiles.find(p => p.id === targetProfileId) || allProfiles[0];
     const rankingProfile = (job.ranking || []).find(r => r.id === profile.id) || {
       id: profile.id,
       breakdown: { requiredSkills: { matched: [] }, preferredSkills: { matched: [] } }

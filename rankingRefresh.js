@@ -5,8 +5,10 @@ function rankingInputKey(parsed = {}, profiles = []) {
   const skills = profiles.filter(p => p.verifiedAt).map(p => ({ id: p.profileId,
     skills: [...new Set((p.skills || []).map(s => String(s).trim().toLowerCase()))].sort() }))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const input = { version: 1, title: parsed.title || '', raw: parsed.raw || '', experience: parsed.experience || '',
-    location: parsed.location || '', company: parsed.company || '', skills };
+  const customProfiles = profiles.filter(p => p.isCustom).map(p => ({ id: p.profileId, name: p.profileName || '',
+    resumeFile: p.resumeFile || '', displayName: p.displayName || '' })).sort((a, b) => a.id.localeCompare(b.id));
+  const input = { version: 2, title: parsed.title || '', raw: parsed.raw || '', experience: parsed.experience || '',
+    location: parsed.location || '', company: parsed.company || '', skills, customProfiles };
   return crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
 

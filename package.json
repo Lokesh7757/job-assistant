@@ -8,7 +8,7 @@
     "build": "node -e \"console.log('Build ready')\"",
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test-matcher.js && node test-reliability.js && node test-url-normalization.js && node test-pipeline.js && node test-delivery-workflow.js && node test-ranking-refresh.js && node test-pdf-review.js",
+    "test": "node test-matcher.js && node test-reliability.js && node test-url-normalization.js && node test-pipeline.js && node test-delivery-workflow.js && node test-ranking-refresh.js && node test-pdf-review.js && node test-job-extraction.js && node test-cv-upload.js",
     "test-email": "node test-gmail.js",
     "test:mongo": "node test-mongo-integration.js"
   },
