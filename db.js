@@ -207,6 +207,14 @@ const MigrationSchema = new mongoose.Schema({
   details: { type: mongoose.Schema.Types.Mixed, default: {} }
 }, { timestamps: true, autoIndex: false });
 
+const AuthSessionSchema = new mongoose.Schema({
+  tokenHash: { type: String, required: true, unique: true, index: true },
+  username: { type: String, required: true },
+  csrfToken: { type: String, required: true },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
+  createdAt: { type: Date, default: Date.now }
+}, { timestamps: true, autoIndex: false });
+
 const Job = mongoose.model('Job', JobSchema);
 const Application = mongoose.model('Application', ApplicationSchema);
 const EmailAttempt = mongoose.model('EmailAttempt', EmailAttemptSchema);
@@ -215,6 +223,7 @@ const ActivityLog = mongoose.model('ActivityLog', ActivityLogSchema);
 const SystemHealth = mongoose.model('SystemHealth', SystemHealthSchema);
 const CandidateProfile = mongoose.model('CandidateProfile', CandidateProfileSchema);
 const Migration = mongoose.model('Migration', MigrationSchema);
+const AuthSession = mongoose.model('AuthSession', AuthSessionSchema);
 
 // ── Local JSON File Helpers (Fallback for Development/Test Only) ──────────────
 
@@ -397,7 +406,7 @@ async function runMigrations(options = {}) {
 }
 
 async function verifyAllModelIndexes() {
-  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, CandidateProfile, Migration].map(model => model.createIndexes()));
+  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, CandidateProfile, Migration, AuthSession].map(model => model.createIndexes()));
 
   const jobIndexes = await Job.collection.indexes();
   const fpIdx = jobIndexes.find(i => i.key && i.key.fingerprint === 1);
@@ -728,6 +737,54 @@ const db = {
       return { deletedCount: 1 };
     }
     return { deletedCount: 0 };
+  },
+
+  async createAuthSession({ tokenHash, username, csrfToken, expiresAt }) {
+    const expDate = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
+    if (isMongoConnected) {
+      return AuthSession.create({ tokenHash, username, csrfToken, expiresAt: expDate });
+    }
+    const local = readLocalData();
+    local.authSessions = local.authSessions || {};
+    local.authSessions[tokenHash] = {
+      tokenHash,
+      username,
+      csrfToken,
+      expiresAt: expDate.toISOString(),
+      createdAt: new Date().toISOString()
+    };
+    writeLocalData(local);
+    return local.authSessions[tokenHash];
+  },
+
+  async getAuthSessionByHash(tokenHash) {
+    if (!tokenHash) return null;
+    if (isMongoConnected) {
+      const session = await AuthSession.findOne({ tokenHash, expiresAt: { $gt: new Date() } }).lean();
+      return session || null;
+    }
+    const local = readLocalData();
+    const session = local.authSessions?.[tokenHash];
+    if (!session) return null;
+    if (new Date(session.expiresAt) <= new Date()) {
+      delete local.authSessions[tokenHash];
+      writeLocalData(local);
+      return null;
+    }
+    return session;
+  },
+
+  async deleteAuthSessionByHash(tokenHash) {
+    if (!tokenHash) return;
+    if (isMongoConnected) {
+      await AuthSession.deleteOne({ tokenHash });
+      return;
+    }
+    const local = readLocalData();
+    if (local.authSessions && Object.prototype.hasOwnProperty.call(local.authSessions, tokenHash)) {
+      delete local.authSessions[tokenHash];
+      writeLocalData(local);
+    }
   },
 
   async addApplication(appData) {

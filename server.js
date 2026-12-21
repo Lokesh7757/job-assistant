@@ -7,7 +7,7 @@ const nodemailer = require('nodemailer');
 const { initDatabase, db } = require('./db');
 const { getPipeline, updatePipeline, TRANSITIONS } = require('./applicationPipeline');
 const { refreshSavedRankings } = require('./rankingRefresh');
-const { extractJobDetails, mergeJobDetails, isValidJobUrl } = require('./jobDetails');
+const { extractJobDetails, mergeJobDetails, isValidJobUrl, isValidJobTitle, cleanCandidateTitle } = require('./jobDetails');
 const {
   isValidProfileId,
   slugifyProfileId,
@@ -42,17 +42,33 @@ function loadEnvironment() {
 }
 loadEnvironment();
 
+const {
+  SESSION_COOKIE_NAME,
+  constantTimeEquals,
+  hashToken,
+  generateRandomToken,
+  parseCookies,
+  getSessionTtlMs,
+  buildSessionCookie,
+  clearSessionCookie,
+  createLoginRateLimiter,
+  validateAdminCredentials,
+  verifyAppApiKey,
+  verifyCronSecret
+} = require('./auth');
+const loginRateLimiter = createLoginRateLimiter();
+
 const app = express();
 
 // Security: HTTP Response Headers
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none';"
   );
   next();
 });
@@ -79,14 +95,6 @@ app.use((req, res, next) => {
   }
   next();
 });
-
-function constantTimeEquals(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 // Security: Sliding Window Rate Limiter for Sensitive Actions
 const emailSendTracker = new Map();
@@ -135,6 +143,143 @@ app.use('/api', async (req, res, next) => {
   } catch (err) {
     console.error('DB init error:', err.message);
     res.status(503).json({ error: 'Database temporarily unavailable.' });
+  }
+});
+
+// Authentication helpers attached per request
+async function resolveRequestAuth(req) {
+  if (verifyAppApiKey(req)) {
+    return { type: 'api_key', username: 'api-client' };
+  }
+  const cookies = parseCookies(req.headers.cookie || '');
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  const session = await db.getAuthSessionByHash(hashToken(rawToken));
+  if (!session) return null;
+  return {
+    type: 'session',
+    username: session.username,
+    csrfToken: session.csrfToken,
+    tokenHash: session.tokenHash
+  };
+}
+
+// Public Auth Routes (browser login / logout / session check)
+app.post('/api/auth/login', async (req, res) => {
+  const limit = loginRateLimiter.check(req);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({ error: 'Too many login attempts. Please try again later.' });
+  }
+
+  try {
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const check = validateAdminCredentials(username, password);
+    if (!check.configured) {
+      return res.status(503).json({ error: 'Authentication is not configured on the server.' });
+    }
+    if (!check.valid) {
+      loginRateLimiter.recordFailure(req);
+      return res.status(401).json({ error: 'Invalid username or password.' });
+    }
+
+    loginRateLimiter.reset(req);
+
+    // Session fixation prevention: invalidate any prior session cookie
+    const existingCookies = parseCookies(req.headers.cookie || '');
+    if (existingCookies[SESSION_COOKIE_NAME]) {
+      await db.deleteAuthSessionByHash(hashToken(existingCookies[SESSION_COOKIE_NAME])).catch(() => {});
+    }
+
+    const newToken = generateRandomToken(32);
+    const csrfToken = generateRandomToken(24);
+    const ttlMs = getSessionTtlMs();
+    const expiresAt = new Date(Date.now() + ttlMs);
+
+    await db.createAuthSession({
+      tokenHash: hashToken(newToken),
+      username: username.trim(),
+      csrfToken,
+      expiresAt
+    });
+
+    res.setHeader('Set-Cookie', buildSessionCookie(newToken, Math.floor(ttlMs / 1000)));
+    return res.json({ ok: true, username: username.trim(), csrfToken });
+  } catch {
+    return res.status(500).json({ error: 'Authentication failed.' });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    const cookies = parseCookies(req.headers.cookie || '');
+    const rawToken = cookies[SESSION_COOKIE_NAME];
+    if (rawToken) {
+      const tokenHash = hashToken(rawToken);
+      const session = await db.getAuthSessionByHash(tokenHash);
+      if (session) {
+        const suppliedCsrf = req.headers['x-csrf-token'];
+        if (suppliedCsrf && !constantTimeEquals(String(suppliedCsrf), session.csrfToken)) {
+          return res.status(403).json({ error: 'Invalid CSRF token.' });
+        }
+        await db.deleteAuthSessionByHash(tokenHash);
+      }
+    }
+    res.setHeader('Set-Cookie', clearSessionCookie());
+    return res.json({ ok: true });
+  } catch {
+    return res.status(500).json({ error: 'Could not sign out.' });
+  }
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) return res.status(401).json({ error: 'Authentication required.' });
+    return res.json({
+      authenticated: true,
+      type: auth.type,
+      username: auth.username,
+      ...(auth.csrfToken ? { csrfToken: auth.csrfToken } : {})
+    });
+  } catch {
+    return res.status(500).json({ error: 'Could not verify session.' });
+  }
+});
+
+// Global API Authorization Middleware
+// Public: /api/health (minimal), /api/auth/login, /api/auth/logout, /api/auth/me
+// Cron-only: /api/cron/dispatch-due, /api/scheduler/dispatch-due (verified by CRON_SECRET inside handler)
+// All other /api/* routes require either valid browser session cookie (+ CSRF token on mutations) or Bearer APP_API_KEY
+app.use('/api', async (req, res, next) => {
+  const p = req.path;
+  if (
+    p === '/health' ||
+    p === '/auth/login' ||
+    p === '/auth/logout' ||
+    p === '/auth/me' ||
+    p === '/cron/dispatch-due' ||
+    p === '/scheduler/dispatch-due'
+  ) {
+    return next();
+  }
+
+  try {
+    const auth = await resolveRequestAuth(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (auth.type === 'session' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const csrfHeader = String(req.headers['x-csrf-token'] || '');
+      if (!csrfHeader || !constantTimeEquals(csrfHeader, auth.csrfToken)) {
+        return res.status(403).json({ error: 'Invalid or missing CSRF token.' });
+      }
+    }
+    req.auth = auth;
+    return next();
+  } catch {
+    return res.status(500).json({ error: 'Authorization check failed.' });
   }
 });
 
@@ -217,16 +362,10 @@ function firstMatch(text, regex) {
   return m && m[1] ? cleanText(m[1]) : '';
 }
 
-function sanitizeJobTitle(rawTitle, fullText) {
-  let t = rawTitle || '';
-  if (!t) {
-    t = (fullText.split('\n').find(l => /developer|engineer|programmer|intern|freelance|full\s*stack|frontend|backend/i.test(l)) || '');
-  }
-  return t
-    .replace(/^[^\w\s]+/u, '')
-    .replace(/^(?:hiring|we are hiring|urgent hiring|opening for|urgent requirement|looking for|role|position|vacancy for)\s*[:\-–|]?\s*/i, '')
-    .trim()
-    .slice(0, 100);
+function sanitizeJobTitle(rawTitle) {
+  const cleaned = cleanCandidateTitle(rawTitle || '');
+  if (!cleaned || !isValidJobTitle(rawTitle, { allowWithoutRoleKeyword: true })) return '';
+  return cleaned.slice(0, 90);
 }
 
 function sanitizeLocation(loc = '') {
@@ -398,7 +537,12 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
     status: 'Needs review',
     ...(fingerprint ? { fingerprint } : {}),
     failureReason: '',
-    validationWarnings: validation.warnings || [],
+    validationWarnings: [
+      ...(validation.warnings || []),
+      ...((!parsed.title || parsed.details?.titleConfidence === 'low')
+        ? ['Job title could not be extracted confidently; please review manually.']
+        : [])
+    ],
     qualityScore: validation.checks?.qualityScore || 50,
     jobValidationScore: validation.checks?.qualityScore ?? 50
   };
@@ -704,9 +848,14 @@ function startEmailScheduler() {
 }
 
 // API Routes
-app.get('/api/health', (_req, res) => {
+// Public liveness endpoint — returns full integration details only when authenticated
+app.get('/api/health', async (req, res) => {
+  const auth = await resolveRequestAuth(req).catch(() => null);
+  if (!auth) {
+    return res.json({ ok: true });
+  }
   loadEnvironment();
-  const applicantName = cleanText(process.env.USER_FULL_NAME) || 'Applicant';
+  const applicantName = cleanText(process.env.USER_FULL_NAME || process.env.APPLICANT_NAME) || 'Applicant';
   res.json({
     ok: true,
     applicantName,
@@ -716,8 +865,7 @@ app.get('/api/health', (_req, res) => {
     mongoConnected: db.isConnected(),
     dbConnected: db.isConnected(),
     dbInitialized: db.isInitialized(),
-    storageMode: db.getStorageMode(),
-    mongoError: db.getConnectionError()
+    storageMode: db.getStorageMode()
   });
 });
 
@@ -1292,7 +1440,11 @@ app.put('/api/jobs/:id', async (req, res) => {
     const b = req.body || {};
     job.parsed = job.parsed || {};
 
-    if (b.title !== undefined) job.parsed.title = cleanText(b.title);
+    if (b.title !== undefined) {
+      job.parsed.title = cleanText(b.title);
+      job.parsed.titleManuallyEdited = true;
+      job.parsed.details = { ...(job.parsed.details || {}), titleManuallyEdited: true, titleConfidence: 'manual' };
+    }
     if (b.company !== undefined) job.parsed.company = cleanText(b.company);
     if (b.location !== undefined) job.parsed.location = cleanText(b.location);
     if (b.experience !== undefined) job.parsed.experience = cleanText(b.experience);
@@ -1368,20 +1520,12 @@ app.all(['/api/scheduler/dispatch-due', '/api/cron/dispatch-due'], async (req, r
       return res.status(405).json({ error: 'Method not allowed. Use GET or POST.' });
     }
 
-    const isProd = process.env.NODE_ENV === 'production';
     const cronSecret = (process.env.CRON_SECRET || '').trim();
-
-    if (isProd && !cronSecret) {
-      return res.status(500).json({ error: 'Server misconfiguration: CRON_SECRET required in production.' });
+    if (!cronSecret) {
+      return res.status(500).json({ error: 'Server misconfiguration: CRON_SECRET is required.' });
     }
-
-    if (cronSecret) {
-      const authHeader = req.headers['authorization'] || '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const isAuthorized = constantTimeEquals(bearerToken, cronSecret) || constantTimeEquals(authHeader, cronSecret);
-      if (!isAuthorized) {
-        return res.status(401).json({ error: 'Unauthorized cron dispatch request. Valid CRON_SECRET Bearer token required.' });
-      }
+    if (!verifyCronSecret(req)) {
+      return res.status(401).json({ error: 'Unauthorized cron dispatch request. Valid CRON_SECRET Bearer token required.' });
     }
 
     const summary = await dispatchDueScheduledJobs();
@@ -1682,6 +1826,9 @@ function validateProductionConfig() {
   const missing = [];
   if (!(process.env.MONGODB_URI || '').trim()) missing.push('MONGODB_URI');
   if (!(process.env.CRON_SECRET || '').trim()) missing.push('CRON_SECRET');
+  if (!(process.env.APP_API_KEY || '').trim()) missing.push('APP_API_KEY');
+  if (!(process.env.ADMIN_USERNAME || '').trim()) missing.push('ADMIN_USERNAME');
+  if (!(process.env.ADMIN_PASSWORD_HASH || '').trim()) missing.push('ADMIN_PASSWORD_HASH');
   if (missing.length > 0) {
     throw new Error(`PRODUCTION_CONFIG_ERROR: Missing mandatory environment variables: ${missing.join(', ')}`);
   }

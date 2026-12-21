@@ -49,8 +49,9 @@ async function run() {
 
   app.resetSmtpTransport();
 
-  // Dashboard API is unauthenticated; scheduled dispatch still requires CRON_SECRET.
+  // Protected dashboard API requires APP_API_KEY (or browser session); scheduled dispatch requires separate CRON_SECRET.
   const http = require('http');
+  process.env.APP_API_KEY = 'test-api-key-reliability';
   process.env.CRON_SECRET = 'cron-secret-456';
   process.env.SCHEDULER_ENABLED = 'false';
   const server = app.listen(0);
@@ -66,12 +67,15 @@ async function run() {
   });
 
   try {
-    const jobsRes = await req('GET', '/api/jobs');
-    assert.strictEqual(jobsRes.status, 200, 'Dashboard API must not require an app API key');
-    const applicationsRes = await req('GET', '/api/applications');
-    assert.strictEqual(applicationsRes.status, 200, 'Applications endpoint must not require an app API key');
+    const authHeaders = { Authorization: `Bearer ${process.env.APP_API_KEY}` };
+    const unauthJobs = await req('GET', '/api/jobs');
+    assert.strictEqual(unauthJobs.status, 401, 'Dashboard API must require authentication');
+    const jobsRes = await req('GET', '/api/jobs', authHeaders);
+    assert.strictEqual(jobsRes.status, 200, 'Dashboard API must accept valid APP_API_KEY');
+    const applicationsRes = await req('GET', '/api/applications', authHeaders);
+    assert.strictEqual(applicationsRes.status, 200, 'Applications endpoint must accept valid APP_API_KEY');
 
-    const watchdogRes = await req('GET', '/api/scheduler/watchdog');
+    const watchdogRes = await req('GET', '/api/scheduler/watchdog', authHeaders);
     assert.strictEqual(watchdogRes.status, 200);
     assert.ok('scheduledEventCount' in watchdogRes.body.metrics);
     assert.ok('overdueEventCount' in watchdogRes.body.metrics);
@@ -86,6 +90,7 @@ async function run() {
     assert.strictEqual(cronWithCronKey.status, 200, 'Cron endpoint must accept CRON_SECRET');
   } finally {
     server.close();
+    delete process.env.APP_API_KEY;
     delete process.env.CRON_SECRET;
     delete process.env.SCHEDULER_ENABLED;
   }

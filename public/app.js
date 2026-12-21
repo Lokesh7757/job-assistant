@@ -104,9 +104,24 @@ function showConfirmDialog({ title = 'Confirm Action', message = 'Are you sure?'
 }
 
 // ── API Client & Helpers ──
+let csrfToken = '';
+
 async function api(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
   const headers = { 'Content-Type': 'application/json', ...options.headers };
-  const res = await fetch(url, { ...options, headers });
+  if (isMutation && csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
+  const res = await fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    headers
+  });
+  if (res.status === 401 && !String(url).startsWith('/api/auth/')) {
+    window.location.replace('/login.html');
+    throw new Error('Authentication required');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
@@ -1674,7 +1689,43 @@ window.addEventListener('popstate', () => {
   if (tab === 'scheduled') loadScheduledPage({}, false);
 });
 
-// Initial load
-const initialTab = readStateFromUrl();
-if (initialTab !== 'dashboard') window.switchTab(initialTab);
-refresh().then(() => populateProfileFilterOptions());
+// ── Auth Session Bootstrap & Logout ──
+async function initAuth() {
+  try {
+    const res = await fetch('/api/auth/me', {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) {
+      window.location.replace('/login.html');
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!data.authenticated) {
+      window.location.replace('/login.html');
+      return;
+    }
+    csrfToken = data.csrfToken || '';
+    const initialTab = readStateFromUrl();
+    if (initialTab !== 'dashboard') window.switchTab(initialTab);
+    await refresh();
+    populateProfileFilterOptions();
+  } catch {
+    window.location.replace('/login.html');
+  }
+}
+
+$('logoutBtn')?.addEventListener('click', async () => {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {}
+    });
+  } finally {
+    csrfToken = '';
+    window.location.replace('/login.html');
+  }
+});
+
+initAuth();

@@ -81,6 +81,56 @@ async function run() {
       assert.strictEqual((await response.json()).emailDraft.body, 'My edited body');
     } finally { await new Promise(resolve => server.close(resolve)); }
   });
+  await check('JF-128: Valid titles with MERN, React, Angular, and Node.js', () => {
+    for (const title of [
+      'MERN Stack Developer',
+      'Senior React Developer',
+      'Angular Frontend Engineer',
+      'Node.js Backend Developer',
+      'Full Stack Engineer (React / Node.js)'
+    ]) {
+      const d = extractJobDetails(`Job title: ${title}\nCompany: Acme\nLocation: Pune`);
+      assert.strictEqual(d.title, title);
+      assert.strictEqual(d.titleConfidence, 'high');
+    }
+  });
+  await check('JF-128: Rejects description sentences, responsibility headings, and ellipsis snippets as titles', () => {
+    const descOnly = `spans UI implementation, API design, database schema...\nResponsibilities:\nBuild APIs\nRequirements:\nNode.js, React`;
+    const d1 = extractJobDetails(descOnly);
+    assert.strictEqual(d1.title, '');
+    assert.strictEqual(d1.titleConfidence, 'low');
+
+    const badLabeled = `Role: spans UI implementation, API design, database schema...\nCompany: Acme`;
+    const d2 = extractJobDetails(badLabeled);
+    assert.strictEqual(d2.title, '');
+    assert.strictEqual(d2.titleConfidence, 'low');
+
+    for (const heading of ['Responsibilities:', 'Requirements:', 'Skills:', 'About the Role', 'Job Description:']) {
+      const d = extractJobDetails(`${heading}\nBuild scalable software systems.\nReact, Node.js, MongoDB`);
+      assert.strictEqual(d.title, '', `Expected heading "${heading}" not to be extracted as title`);
+      assert.strictEqual(d.titleConfidence, 'low');
+    }
+  });
+  await check('JF-128: Missing titles and overly long title-like paragraphs stay empty with low confidence', () => {
+    const longLine = 'Senior Software Engineer responsible for architecting distributed microservices across multiple regions and collaborating with product managers every day';
+    const d = extractJobDetails(longLine);
+    assert.strictEqual(d.title, '');
+    assert.strictEqual(d.titleConfidence, 'low');
+  });
+  await check('JF-128: Telegram messages with inconsistent formatting extract clean titles', () => {
+    const tg = `🔥 We are hiring: React.js Developer at Acme Tech\n📍 Bengaluru (Hybrid)\n💼 2-4 years experience\n📧 hr@example.invalid`;
+    const d = extractJobDetails(tg);
+    assert.strictEqual(d.title, 'React.js Developer');
+    assert.strictEqual(d.company, 'Acme Tech');
+    assert.strictEqual(d.titleConfidence, 'high');
+  });
+  await check('JF-128: Manually edited titles are preserved across merges', () => {
+    const merged = mergeJobDetails(
+      { title: 'My Corrected Title', titleManuallyEdited: true },
+      { title: 'Another Title', titleConfidence: 'high' }
+    );
+    assert.strictEqual(merged.details.title, 'My Corrected Title');
+  });
   console.log(`Job extraction tests: ${passed}/${passed} passed`);
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });
