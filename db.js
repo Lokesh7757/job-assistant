@@ -1253,9 +1253,9 @@ const db = {
       }).sort({ scheduledAt: 1 }).lean();
     }
     const local = readLocalData();
-    return (local.scheduledEvents || []).filter(
-      e => e.status === 'pending' && e.scheduledAt && new Date(e.scheduledAt) <= now
-    );
+    return (local.scheduledEvents || [])
+      .filter(e => e.status === 'pending' && e.scheduledAt && new Date(e.scheduledAt) <= now)
+      .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
   },
 
   async claimScheduledEvent(eventId, workerId = 'scheduler', leaseMs = 120000) {
@@ -1269,11 +1269,13 @@ const db = {
       ).lean();
     }
     const local = readLocalData();
-    const evt = (local.scheduledEvents || []).find(e => e.eventId === eventId && e.status === 'pending');
+    const evt = (local.scheduledEvents || []).find(
+      e => e.eventId === eventId && e.status === 'pending' && e.scheduledAt && new Date(e.scheduledAt) <= now
+    );
     if (!evt) return null;
     evt.status = 'claimed';
-    evt.claimedAt = now;
-    evt.leaseExpiresAt = leaseExpiresAt;
+    evt.claimedAt = now.toISOString();
+    evt.leaseExpiresAt = leaseExpiresAt.toISOString();
     evt.claimedBy = workerId;
     writeLocalData(local);
     return evt;

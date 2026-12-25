@@ -133,7 +133,12 @@ const {
 // Lazy DB init for Vercel serverless — runs once per cold start, not per request
 let _dbInitPromise = null;
 async function ensureDatabase() {
-  if (!_dbInitPromise) _dbInitPromise = initDatabase();
+  if (!_dbInitPromise) {
+    _dbInitPromise = initDatabase().catch(err => {
+      _dbInitPromise = null;
+      throw err;
+    });
+  }
   return _dbInitPromise;
 }
 app.use('/api', async (req, res, next) => {
@@ -141,7 +146,7 @@ app.use('/api', async (req, res, next) => {
     await ensureDatabase();
     next();
   } catch (err) {
-    console.error('DB init error:', err.message);
+    logSchedulerEvent('error', 'db_init_middleware', { error: err.message });
     res.status(503).json({ error: 'Database temporarily unavailable.' });
   }
 });
@@ -552,10 +557,42 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
   return inserted.job;
 }
 
-// IST display helper (Asia/Kolkata = UTC+5:30)
+// Structured scheduler logging (never logs secrets, tokens, or message bodies)
+function logSchedulerEvent(level, stage, details = {}) {
+  const entry = {
+    timestamp: new Date().toISOString(),
+    level,
+    component: 'scheduler',
+    stage,
+    ...(details.eventId ? { eventId: details.eventId } : {}),
+    ...(details.attemptId ? { attemptId: details.attemptId } : {}),
+    ...(details.jobId ? { jobId: details.jobId } : {}),
+    ...(details.error ? { error: details.error } : {}),
+    ...(details.classification ? { classification: details.classification } : {}),
+    ...(typeof details.dueCount === 'number' ? { dueCount: details.dueCount } : {}),
+    ...(typeof details.dispatched === 'number' ? { dispatched: details.dispatched } : {}),
+    ...(typeof details.failed === 'number' ? { failed: details.failed } : {}),
+    ...(typeof details.recovered === 'number' ? { recovered: details.recovered } : {})
+  };
+  const line = JSON.stringify(entry);
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+}
+
+// Consistent UTC parser and IST display helper (Asia/Kolkata = UTC+5:30)
+function parseScheduledAtUTC(input) {
+  if (!input) return null;
+  const parsed = input instanceof Date ? new Date(input.getTime()) : new Date(String(input).trim());
+  if (isNaN(parsed.getTime())) return null;
+  return parsed;
+}
+
 function toISTString(date) {
   if (!date) return '';
-  return new Date(date).toLocaleString('en-IN', {
+  const parsed = parseScheduledAtUTC(date);
+  if (!parsed) return '';
+  return parsed.toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric', month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit', hour12: true
@@ -734,7 +771,9 @@ async function dispatchDueScheduledJobs(options = {}) {
     return { disabled: true, dispatched: 0, failed: 0, errors: [], recovered: 0 };
   }
   if (!db.isInitialized()) {
-    throw new Error('SCHEDULER_DB_UNINITIALIZED: Cannot dispatch scheduled jobs before database initialization.');
+    const err = new Error('SCHEDULER_DB_UNINITIALIZED: Cannot dispatch scheduled jobs before database initialization.');
+    logSchedulerEvent('error', 'db_check', { error: err.message });
+    throw err;
   }
   const results = { dispatched: 0, failed: 0, errors: [], recovered: 0 };
   try {
@@ -750,12 +789,24 @@ async function dispatchDueScheduledJobs(options = {}) {
     if (!dueEvents || dueEvents.length === 0) return results;
 
     const workerId = `scheduler-${makeId()}`;
-    console.log(`⏰ Found ${dueEvents.length} scheduled event(s) ready for dispatch...`);
+    logSchedulerEvent('info', 'due_events_found', { dueCount: dueEvents.length });
     for (const candidate of dueEvents) {
       const event = await db.claimScheduledEvent(candidate.eventId, workerId);
       if (!event) continue;
+
       const claimedJob = await db.getJobById(event.jobId);
-      if (!claimedJob || !(await db.ownsScheduledEvent(event.eventId, workerId))) continue;
+      if (!claimedJob) {
+        logSchedulerEvent('warn', 'job_missing', { eventId: event.eventId, jobId: event.jobId });
+        await db.transitionScheduledEvent(event.eventId, workerId, 'cancelled', 'Associated job not found.');
+        continue;
+      }
+      if (!(await db.ownsScheduledEvent(event.eventId, workerId))) continue;
+      if (claimedJob.status === 'Email sent' || claimedJob.sentAt) {
+        logSchedulerEvent('info', 'already_sent_skip', { eventId: event.eventId, jobId: claimedJob.id });
+        await db.transitionScheduledEvent(event.eventId, workerId, 'processed', 'Job already marked Email sent.');
+        continue;
+      }
+
       const payload = event.payload || {};
       claimedJob.recipient = payload.recipient || claimedJob.recipient;
       claimedJob.selectedProfileId = payload.profileId || claimedJob.selectedProfileId;
@@ -765,10 +816,11 @@ async function dispatchDueScheduledJobs(options = {}) {
 
       try {
         if (!(await db.ownsScheduledEvent(event.eventId, workerId))) continue;
-        console.log(`🚀 Dispatching scheduled email to ${claimedJob.recipient} for ${claimedJob.parsed?.title}...`);
-        await sendEmailForJob(claimedJob, { ...payload, eventId: event.eventId, attemptNumber: (event.retryCount || 0) + 1, authorizedRetry: (event.retryCount || 0) > 0 });
+        logSchedulerEvent('info', 'smtp_send_start', { eventId: event.eventId, jobId: claimedJob.id });
+        const sendResult = await sendEmailForJob(claimedJob, { ...payload, eventId: event.eventId, attemptNumber: (event.retryCount || 0) + 1, authorizedRetry: (event.retryCount || 0) > 0 });
+        const latestAttempt = sendResult?.attempt || await db.findLatestAttemptForEvent(event.eventId);
         results.dispatched++;
-        console.log(`✅ Successfully sent scheduled email to ${claimedJob.recipient}`);
+        logSchedulerEvent('info', 'smtp_send_accepted', { eventId: event.eventId, attemptId: latestAttempt?.attemptId, jobId: claimedJob.id });
 
         // Update outbox event and write audit log
         await db.transitionScheduledEvent(event.eventId, workerId, 'processed');
@@ -776,21 +828,36 @@ async function dispatchDueScheduledJobs(options = {}) {
           entityType: 'job',
           entityId: claimedJob.id,
           action: 'dispatched',
-          details: { recipient: claimedJob.recipient, title: claimedJob.parsed?.title },
+          details: { eventId: event.eventId, attemptId: latestAttempt?.attemptId || null, title: claimedJob.parsed?.title },
           performedBy: 'scheduler'
         });
       } catch (sendErr) {
-        console.error(`❌ Failed to send scheduled email for job ${claimedJob.id}:`, sendErr.message);
-        results.failed++;
-        results.errors.push({ id: claimedJob.id, error: sendErr.message });
-
         const attempt = await db.findLatestAttemptForEvent(event.eventId);
         const ambiguous = attempt?.status === 'ambiguous' || attempt?.status === 'in_flight';
         const retryable = attempt?.status === 'confirmed_failure' && (event.retryCount || 0) < DEFAULT_MAX_CONFIRMED_RETRIES;
+        const classification = ambiguous ? 'ambiguous' : (attempt?.status === 'accepted_by_provider' ? 'accepted_by_provider' : 'confirmed_failure');
+
+        logSchedulerEvent('error', 'smtp_send_failed', {
+          eventId: event.eventId,
+          attemptId: attempt?.attemptId,
+          jobId: claimedJob.id,
+          classification,
+          error: sendErr.message
+        });
+
+        results.failed++;
+        results.errors.push({
+          id: claimedJob.id,
+          eventId: event.eventId,
+          attemptId: attempt?.attemptId || null,
+          stage: 'smtp_send_failed',
+          classification,
+          error: sendErr.message
+        });
 
         if (attempt?.status === 'accepted_by_provider') {
           // Leave the claim for recovery to finish the remaining database updates.
-          await db.logActivity({ entityType: 'job', entityId: claimedJob.id, action: 'dispatch_recovery_needed', details: { eventId: event.eventId }, performedBy: 'scheduler' });
+          await db.logActivity({ entityType: 'job', entityId: claimedJob.id, action: 'dispatch_recovery_needed', details: { eventId: event.eventId, attemptId: attempt?.attemptId || null }, performedBy: 'scheduler' });
           continue;
         }
 
@@ -814,13 +881,14 @@ async function dispatchDueScheduledJobs(options = {}) {
           entityType: 'job',
           entityId: claimedJob.id,
           action: 'dispatch_failed',
-          details: { error: sendErr.message, classification: ambiguous ? 'ambiguous' : 'confirmed_failure', retryable },
+          details: { eventId: event.eventId, attemptId: attempt?.attemptId || null, error: sendErr.message, classification, retryable },
           performedBy: 'scheduler'
         });
       }
     }
   } catch (err) {
-    console.error('Scheduled dispatch error:', err.message);
+    logSchedulerEvent('error', 'dispatch_tick', { error: err.message });
+    throw err;
   }
   return results;
 }
@@ -1304,8 +1372,8 @@ app.post('/api/jobs/:id/schedule', async (req, res) => {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
 
-    const scheduledDate = new Date(req.body.scheduledAt);
-    if (isNaN(scheduledDate.getTime())) {
+    const scheduledDate = parseScheduledAtUTC(req.body.scheduledAt);
+    if (!scheduledDate) {
       return res.status(400).json({ error: 'Please provide a valid date and time.' });
     }
     if (scheduledDate <= new Date()) {
@@ -1423,6 +1491,7 @@ app.post('/api/jobs/:id/status', async (req, res) => {
     job.status = req.body.status;
     if (req.body.status !== 'Scheduled') {
       job.scheduledAt = null;
+      await db.cancelPendingScheduledEvents(job.id);
     }
     const updated = await db.saveJob(job);
     res.json(updated);
@@ -1522,15 +1591,19 @@ app.all(['/api/scheduler/dispatch-due', '/api/cron/dispatch-due'], async (req, r
 
     const cronSecret = (process.env.CRON_SECRET || '').trim();
     if (!cronSecret) {
+      logSchedulerEvent('error', 'cron_config', { error: 'CRON_SECRET is missing or empty.' });
       return res.status(500).json({ error: 'Server misconfiguration: CRON_SECRET is required.' });
     }
     if (!verifyCronSecret(req)) {
+      logSchedulerEvent('warn', 'cron_auth_rejected', { error: 'Invalid or missing CRON_SECRET Bearer token.' });
       return res.status(401).json({ error: 'Unauthorized cron dispatch request. Valid CRON_SECRET Bearer token required.' });
     }
 
     const summary = await dispatchDueScheduledJobs();
-    res.json({ ok: true, timestamp: new Date().toISOString(), ...summary });
+    const now = new Date();
+    res.json({ ok: true, timestamp: now.toISOString(), timestampIST: toISTString(now), ...summary });
   } catch (err) {
+    logSchedulerEvent('error', 'cron_dispatch', { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
