@@ -133,23 +133,30 @@ const {
   buildRoleSpecificEmail
 } = require('./matchingEngine');
 
-// Lazy DB init for Vercel serverless — runs once per cold start, not per request
-let _dbInitPromise = null;
+// Lazy DB init for Vercel serverless — delegates single-flight & warm-reconnect to db.initDatabase()
+function sanitizeLogMessage(message = '') {
+  return String(message || '').replace(/mongodb(?:\+srv)?:\/\/\S+/gi, '[redacted-mongodb-uri]');
+}
+
 async function ensureDatabase() {
-  if (!_dbInitPromise) {
-    _dbInitPromise = initDatabase().catch(err => {
-      _dbInitPromise = null;
-      throw err;
-    });
-  }
-  return _dbInitPromise;
+  return initDatabase();
 }
 app.use('/api', async (req, res, next) => {
   try {
     await ensureDatabase();
     next();
   } catch (err) {
-    logSchedulerEvent('error', 'db_init_middleware', { error: err.message });
+    const details = {
+      phase: err?.dbPhase || 'init',
+      errorName: err?.name || 'Error',
+      error: sanitizeLogMessage(err?.message)
+    };
+    if (err?.code !== undefined && err?.code !== null && err?.code !== '') {
+      details.errorCode = err.code;
+    } else if (err?.codeName) {
+      details.errorCode = err.codeName;
+    }
+    logSchedulerEvent('error', 'db_init_middleware', details);
     res.status(503).json({ error: 'Database temporarily unavailable.' });
   }
 });

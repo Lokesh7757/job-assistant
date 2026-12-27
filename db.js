@@ -443,25 +443,58 @@ async function verifyAllModelIndexes() {
   }
 }
 
+function sanitizeErrorMessage(message = '') {
+  return String(message || '').replace(/mongodb(?:\+srv)?:\/\/\S+/gi, '[redacted-mongodb-uri]');
+}
+
+function safeDbErrorDetails(phase, err) {
+  const details = {
+    phase,
+    errorName: err?.name || 'Error',
+    error: sanitizeErrorMessage(err?.message)
+  };
+  if (err?.code !== undefined && err?.code !== null && err?.code !== '') {
+    details.errorCode = err.code;
+  } else if (err?.codeName) {
+    details.errorCode = err.codeName;
+  }
+  return details;
+}
+
 // ── Connect to MongoDB Atlas with single-flight initialization ───────────────
 
 async function initDatabase(options = {}) {
-  if (_initPromise && !options.forceReinit) {
+  const isWarmDisconnected =
+    storageMode === 'mongodb' &&
+    isDbInitialized &&
+    mongoose.connection.readyState !== 1;
+
+  if (isWarmDisconnected) {
+    logStructured('warn', 'db_warm_disconnected', {
+      phase: 'connection',
+      readyState: mongoose.connection.readyState
+    });
+    isMongoConnected = false;
+    isDbInitialized = false;
+    _initPromise = null;
+  }
+
+  if (_initPromise && !options.forceReinit && !isWarmDisconnected) {
     return _initPromise;
   }
 
-  _initPromise = (async () => {
+  const initTask = (async () => {
     const uri = (process.env.MONGODB_URI || '').trim();
     const isProd = process.env.NODE_ENV === 'production';
 
     if (!uri) {
       if (isProd) {
         const err = new Error('MONGODB_URI_REQUIRED: MONGODB_URI must be configured in production.');
-        mongoConnectionError = err.message;
+        err.dbPhase = 'configuration';
+        mongoConnectionError = sanitizeErrorMessage(err.message);
         isMongoConnected = false;
         isDbInitialized = false;
-        _initPromise = null;
-        logStructured('error', 'db_init_failed', { phase: 'configuration', error: err.message });
+        logStructured('error', 'db_init_failed', safeDbErrorDetails('configuration', err));
         throw err;
       }
       storageMode = 'local';
@@ -486,11 +519,11 @@ async function initDatabase(options = {}) {
       _initUri = uri;
       mongoConnectionError = null;
     } catch (err) {
+      err.dbPhase = 'connection';
       isMongoConnected = false;
       isDbInitialized = false;
-      mongoConnectionError = err.message;
-      _initPromise = null;
-      logStructured('error', 'db_connection_failed', { phase: 'connection', error: err.message });
+      mongoConnectionError = sanitizeErrorMessage(err.message);
+      logStructured('error', 'db_connection_failed', safeDbErrorDetails('connection', err));
       throw err;
     }
 
@@ -499,10 +532,10 @@ async function initDatabase(options = {}) {
       await runMigrations(options);
       migrationError = null;
     } catch (err) {
+      err.dbPhase = 'migration';
       isDbInitialized = false;
-      migrationError = err.message;
-      _initPromise = null;
-      logStructured('error', 'db_migration_failed', { phase: 'migration', error: err.message });
+      migrationError = sanitizeErrorMessage(err.message);
+      logStructured('error', 'db_migration_failed', safeDbErrorDetails('migration', err));
       throw err;
     }
 
@@ -510,10 +543,10 @@ async function initDatabase(options = {}) {
     try {
       await verifyAllModelIndexes();
     } catch (err) {
+      err.dbPhase = 'index_verification';
       isDbInitialized = false;
-      migrationError = err.message;
-      _initPromise = null;
-      logStructured('error', 'db_index_verification_failed', { phase: 'index_verification', error: err.message });
+      migrationError = sanitizeErrorMessage(err.message);
+      logStructured('error', 'db_index_verification_failed', safeDbErrorDetails('index_verification', err));
       throw err;
     }
 
@@ -559,7 +592,14 @@ async function initDatabase(options = {}) {
     return { mode: 'mongodb', connected: true, initialized: true };
   })();
 
-  return _initPromise;
+  _initPromise = initTask;
+  initTask.catch(() => {
+    if (_initPromise === initTask) {
+      _initPromise = null;
+    }
+  });
+
+  return initTask;
 }
 
 function resetDatabaseStateForTests() {
