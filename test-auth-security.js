@@ -2,7 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { createTestStore } = require('./testStore');
+const { isolateTestStore } = require('./testStore');
 const { hashPassword, verifyPassword, parseCookies, SESSION_COOKIE_NAME } = require('./auth');
 
 function requestJson({ port, method = 'GET', urlPath, headers = {}, body = null }) {
@@ -33,7 +33,7 @@ function requestJson({ port, method = 'GET', urlPath, headers = {}, body = null 
 }
 
 async function run() {
-  const store = createTestStore();
+  isolateTestStore();
   const appKey = 'test-app-api-key-1234567890';
   const cronSecret = 'test-cron-secret-0987654321';
   const adminUser = 'testadmin';
@@ -214,7 +214,6 @@ async function run() {
     delete process.env.ADMIN_USERNAME;
     delete process.env.ADMIN_PASSWORD_HASH;
     delete process.env.SCHEDULER_ENABLED;
-    store.cleanup();
   }
 }
 

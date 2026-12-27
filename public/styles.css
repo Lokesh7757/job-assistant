@@ -1166,7 +1166,15 @@ input:focus, textarea:focus, select:focus {
   .setting-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   .validation-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   .schedule-toggle-header { flex-wrap: wrap; }
-  .modal-footer { flex-wrap: wrap; }
+  .modal-overlay { padding: 10px; }
+  .modal-box { max-height: 94vh; width: 100%; }
+  .modal-header, .modal-body, .modal-footer { padding-left: 14px; padding-right: 14px; }
+  .modal-footer { flex-wrap: wrap; gap: 8px; }
+  .modal-footer .btn { flex: 1 1 auto; min-width: 0; justify-content: center; }
+  .url-extract-row { flex-direction: column; align-items: stretch; }
+  .url-extract-row .form-actions { width: 100%; }
+  .url-extract-row .btn { width: 100%; justify-content: center; }
+  .attachment-pill { max-width: 100%; overflow-wrap: anywhere; }
   .toast-container { left: 12px; right: 12px; bottom: 12px; max-width: none; }
 
   .apps-table thead { display: none; }

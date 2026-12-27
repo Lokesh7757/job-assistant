@@ -92,10 +92,15 @@ const JobSchema = new mongoose.Schema({
     index: true
   },
   scheduledAt: { type: Date, default: null, index: true },
+  scheduleReservationExpiresAt: { type: Date, default: null, index: true },
+  schedulePreviousStatus: { type: String, default: '' },
   sentAt: { type: Date, default: null },
   messageId: { type: String, default: '' },
   failureReason: { type: String, default: '' },
   linkedinUrl: { type: String, default: '' },
+  descriptionFingerprint: { type: String, default: '', index: true },
+  sourcePlatform: { type: String, default: '' },
+  extractedAt: { type: Date, default: null },
   fingerprint: { type: String, unique: true, sparse: true, index: true },
   isTelegramConfig: { type: Boolean, default: false },
   telegramOffset: { type: Number, default: 0 }
@@ -117,6 +122,10 @@ JobSchema.index({ isTelegramConfig: 1, status: 1, createdAt: -1, jobId: 1 });
 JobSchema.index({ isTelegramConfig: 1, 'parsed.company': 1, createdAt: -1, jobId: 1 });
 JobSchema.index({ status: 1, scheduledAt: 1, jobId: 1 });
 ApplicationSchema.index({ sentAt: -1, appId: 1 });
+ApplicationSchema.index(
+  { jobId: 1, status: 1 },
+  { unique: true, partialFilterExpression: { status: 'Email sent' }, name: 'uniq_application_job_sent' }
+);
 
 const EmailAttemptSchema = new mongoose.Schema({
   recordId: { type: String, required: true, unique: true, index: true, default: () => crypto.randomUUID() },
@@ -142,6 +151,10 @@ const EmailAttemptSchema = new mongoose.Schema({
 EmailAttemptSchema.index({ idempotencyKey: 1, createdAt: -1 });
 EmailAttemptSchema.index({ jobId: 1, startedAt: -1 });
 EmailAttemptSchema.index({ attemptId: 1, createdAt: -1 });
+EmailAttemptSchema.index(
+  { idempotencyKey: 1, status: 1 },
+  { unique: true, partialFilterExpression: { status: 'in_flight' }, name: 'uniq_attempt_inflight_key' }
+);
 
 const ScheduledEventSchema = new mongoose.Schema({
   eventId: { type: String, required: true, unique: true, index: true },
@@ -161,6 +174,10 @@ const ScheduledEventSchema = new mongoose.Schema({
   ,claimedBy: { type: String, default: '' }
 }, { timestamps: true, autoIndex: false });
 ScheduledEventSchema.index({ status: 1, scheduledAt: 1 });
+ScheduledEventSchema.index(
+  { jobId: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ['pending', 'claimed'] } }, name: 'uniq_active_scheduled_event_per_job' }
+);
 
 const ActivityLogSchema = new mongoose.Schema({
   logId: { type: String, required: true, unique: true, index: true },
@@ -789,13 +806,98 @@ const db = {
   },
 
   async addApplication(appData) {
+    const status = appData.status || 'Email sent';
     if (isMongoConnected) {
-      return await Application.create(appData);
+      // Idempotent upsert keyed on (jobId, status) backed by partial unique index
+      // uniq_application_job_sent for status='Email sent'. Handles E11000 safely.
+      try {
+        return await Application.findOneAndUpdate(
+          { jobId: appData.jobId, status },
+          { $setOnInsert: { ...appData, status } },
+          { upsert: true, new: true }
+        ).lean();
+      } catch (err) {
+        if (err && err.code === 11000) {
+          const existing = await Application.findOne({ jobId: appData.jobId, status }).lean();
+          if (existing) return existing;
+        }
+        throw err;
+      }
     }
     const local = readLocalData();
-    local.applications.unshift(appData);
+    const existing = local.applications.find(
+      a => a.jobId === appData.jobId && (a.status || 'Email sent') === status
+    );
+    if (existing) return existing;
+    local.applications.unshift({ ...appData, status });
     writeLocalData(local);
-    return appData;
+    return { ...appData, status };
+  },
+
+  async claimJobForSchedule(jobId, updateFields = {}, reservationMs = 2 * 60 * 1000) {
+    const reservationExpiresAt = new Date(Date.now() + reservationMs);
+    const previousStatus = updateFields.schedulePreviousStatus || 'Saved';
+    if (isMongoConnected) {
+      const doc = await Job.findOneAndUpdate(
+        { jobId, status: { $nin: ['Scheduled', 'Sending', 'Email sent', 'Ambiguous'] } },
+        {
+          $set: {
+            ...updateFields,
+            status: 'Scheduled',
+            failureReason: '',
+            schedulePreviousStatus: previousStatus,
+            scheduleReservationExpiresAt: reservationExpiresAt
+          }
+        },
+        { new: true }
+      ).lean();
+      return doc ? withISTFields({ ...doc, id: doc.jobId }) : null;
+    }
+    const local = readLocalData();
+    const job = (local.jobs || []).find(j => (j.id === jobId || j.jobId === jobId));
+    if (!job || ['Scheduled', 'Sending', 'Email sent', 'Ambiguous'].includes(job.status)) return null;
+    Object.assign(job, updateFields, {
+      status: 'Scheduled',
+      failureReason: '',
+      schedulePreviousStatus: previousStatus,
+      scheduleReservationExpiresAt: reservationExpiresAt.toISOString()
+    });
+    writeLocalData(local);
+    return withISTFields(job);
+  },
+
+  async confirmScheduleReservation(jobId) {
+    if (isMongoConnected) {
+      await Job.updateOne(
+        { jobId },
+        { $set: { scheduleReservationExpiresAt: null, schedulePreviousStatus: '' } }
+      );
+      return;
+    }
+    const local = readLocalData();
+    const job = (local.jobs || []).find(j => (j.id === jobId || j.jobId === jobId));
+    if (job) {
+      job.scheduleReservationExpiresAt = null;
+      job.schedulePreviousStatus = '';
+      writeLocalData(local);
+    }
+  },
+
+  async claimJobForSend(jobId) {
+    if (isMongoConnected) {
+      const doc = await Job.findOneAndUpdate(
+        { jobId, status: { $nin: ['Sending', 'Email sent', 'Ambiguous'] } },
+        { $set: { status: 'Sending' } },
+        { new: true }
+      ).lean();
+      return doc ? withISTFields({ ...doc, id: doc.jobId }) : null;
+    }
+    const local = readLocalData();
+    const job = (local.jobs || []).find(j => (j.id === jobId || j.jobId === jobId));
+    if (!job || ['Sending', 'Email sent', 'Ambiguous'].includes(job.status)) return null;
+    job.status = 'Sending';
+    writeLocalData(local);
+    return withISTFields(job);
   },
 
   async getScheduledJobs() {
@@ -1113,6 +1215,13 @@ const db = {
     if (local.emailAttempts.some(a => a.recordId === record.recordId)) {
       const err = new Error('Duplicate attempt record ID'); err.code = 11000; throw err;
     }
+    if (record.status === 'in_flight' && local.emailAttempts.some(
+      a => a.idempotencyKey === record.idempotencyKey && a.status === 'in_flight'
+    )) {
+      const err = new Error(`E11000 duplicate key error: in_flight attempt already exists for ${record.idempotencyKey}`);
+      err.code = 11000;
+      throw err;
+    }
     local.emailAttempts.push(record); writeLocalData(local); return record;
   },
 
@@ -1187,17 +1296,23 @@ const db = {
         results.reconciledJobs++;
       }
 
-      // 2. Reconcile EmailAttempts stuck in 'in_flight'
-      const stuckAttempts = await EmailAttempt.find({
+      // 2. Reconcile EmailAttempts stuck in 'in_flight' (append-only; never mutate historical record)
+      const inflightAttempts = await EmailAttempt.find({
         status: 'in_flight',
         startedAt: { $lte: threshold }
-      });
-      for (const a of stuckAttempts) {
-        a.status = 'ambiguous';
-        a.error = 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.';
-        a.completedAt = new Date();
-        await a.save();
-        results.reconciledAttempts++;
+      }).lean();
+      for (const a of inflightAttempts) {
+        const latest = await EmailAttempt.findOne({ attemptId: a.attemptId }).sort({ createdAt: -1, _id: -1 }).lean();
+        if (latest && latest.status === 'in_flight') {
+          await this.appendEmailAttemptOutcome({
+            ...latest,
+            status: 'ambiguous',
+            failureClass: 'stale_in_flight_timeout',
+            error: 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.',
+            completedAt: new Date()
+          });
+          results.reconciledAttempts++;
+        }
       }
       return results;
     }
@@ -1216,18 +1331,32 @@ const db = {
       }
     });
 
-    (local.emailAttempts || []).forEach(a => {
-      if (a.status === 'in_flight') {
-        const started = a.startedAt ? new Date(a.startedAt) : new Date(0);
+    const attemptsById = new Map();
+    for (const a of (local.emailAttempts || [])) {
+      const prev = attemptsById.get(a.attemptId);
+      const aTime = new Date(a.createdAt || a.completedAt || a.startedAt || 0).getTime();
+      const pTime = prev ? new Date(prev.createdAt || prev.completedAt || prev.startedAt || 0).getTime() : -1;
+      if (!prev || aTime >= pTime) attemptsById.set(a.attemptId, a);
+    }
+    for (const latest of attemptsById.values()) {
+      if (latest.status === 'in_flight') {
+        const started = latest.startedAt ? new Date(latest.startedAt) : new Date(0);
         if (started <= threshold) {
-          a.status = 'ambiguous';
-          a.error = 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.';
-          a.completedAt = new Date().toISOString();
+          const { _id, __v, createdAt, updatedAt, ...fields } = latest;
+          local.emailAttempts.push({
+            ...fields,
+            recordId: crypto.randomUUID(),
+            status: 'ambiguous',
+            failureClass: 'stale_in_flight_timeout',
+            error: 'Dispatch process unconfirmed within timeout window. Requires manual reconciliation.',
+            completedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString()
+          });
           results.reconciledAttempts++;
           modified = true;
         }
       }
-    });
+    }
 
     if (modified) writeLocalData(local);
     return results;
@@ -1240,6 +1369,14 @@ const db = {
     }
     const local = readLocalData();
     local.scheduledEvents = local.scheduledEvents || [];
+    const activeStatuses = ['pending', 'claimed'];
+    if (activeStatuses.includes(eventData.status || 'pending') && local.scheduledEvents.some(
+      e => e.jobId === eventData.jobId && activeStatuses.includes(e.status)
+    )) {
+      const err = new Error(`E11000 duplicate key error: active scheduled event already exists for jobId ${eventData.jobId}`);
+      err.code = 11000;
+      throw err;
+    }
     local.scheduledEvents.push(eventData);
     writeLocalData(local);
     return eventData;
@@ -1447,6 +1584,38 @@ const db = {
         }
       }
 
+      // Recover expired scheduling reservations where the process crashed before creating ScheduledEvent
+      const reservedJobs = await Job.find({
+        status: 'Scheduled',
+        scheduleReservationExpiresAt: { $ne: null, $lte: now }
+      }).lean();
+      for (const rj of reservedJobs) {
+        const activeEvt = await ScheduledEvent.exists({
+          jobId: rj.jobId,
+          status: { $in: ['pending', 'claimed'] }
+        });
+        if (activeEvt) {
+          await Job.updateOne(
+            { jobId: rj.jobId },
+            { $set: { scheduleReservationExpiresAt: null, schedulePreviousStatus: '' } }
+          );
+        } else {
+          await Job.updateOne(
+            { jobId: rj.jobId, status: 'Scheduled', scheduleReservationExpiresAt: { $lte: now } },
+            {
+              $set: {
+                status: rj.schedulePreviousStatus || 'Saved',
+                scheduledAt: null,
+                scheduleReservationExpiresAt: null,
+                schedulePreviousStatus: '',
+                failureReason: 'Scheduling reservation expired before event creation. Safe to retry.'
+              }
+            }
+          );
+          recovered++;
+        }
+      }
+
       return recovered;
     }
     const local = readLocalData(); let changed = false;
@@ -1487,6 +1656,29 @@ const db = {
       }
       changed = true;
     }
+
+    // Recover expired scheduling reservations in local fallback store
+    for (const job of (local.jobs || [])) {
+      if (job.status === 'Scheduled' && job.scheduleReservationExpiresAt && new Date(job.scheduleReservationExpiresAt) <= now) {
+        const hasActiveEvt = (local.scheduledEvents || []).some(
+          e => (e.jobId === job.id || e.jobId === job.jobId) && ['pending', 'claimed'].includes(e.status)
+        );
+        if (hasActiveEvt) {
+          job.scheduleReservationExpiresAt = null;
+          job.schedulePreviousStatus = '';
+          changed = true;
+        } else {
+          job.status = job.schedulePreviousStatus || 'Saved';
+          job.scheduledAt = null;
+          job.scheduleReservationExpiresAt = null;
+          job.schedulePreviousStatus = '';
+          job.failureReason = 'Scheduling reservation expired before event creation. Safe to retry.';
+          recovered++;
+          changed = true;
+        }
+      }
+    }
+
     if (changed) writeLocalData(local); return recovered;
   },
 

@@ -123,7 +123,12 @@ async function api(url, options = {}) {
     throw new Error('Authentication required');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (!res.ok) {
+    const err = new Error(data.error || 'Request failed');
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -961,6 +966,186 @@ for (const id of ['jobText', 'sourceUrl']) {
   });
 }
 
+// ── 7b. Source URL Extraction & Editable Preview (JF-133) ──
+let isExtractingUrl = false;
+let currentUrlExtractionMeta = null;
+
+function setUrlExtractBanner(type, message) {
+  const el = $('urlExtractStatus');
+  if (!el) return;
+  el.className = `inline-notice ${type}`;
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+
+function formatPlatformLabel(platform) {
+  const map = {
+    linkedin_job: 'LinkedIn Job',
+    linkedin_post: 'LinkedIn Post',
+    linkedin_other: 'LinkedIn',
+    naukri: 'Naukri',
+    indeed: 'Indeed',
+    greenhouse: 'Greenhouse',
+    lever: 'Lever',
+    ashby: 'Ashby',
+    generic_web: 'Web Page'
+  };
+  return map[platform] || 'Source URL';
+}
+
+function populateUrlPreview(result) {
+  const p = result?.parsed || {};
+  currentUrlExtractionMeta = {
+    originalSourceUrl: result.originalSourceUrl || $('sourceUrl').value.trim(),
+    canonicalUrl: result.canonicalUrl || '',
+    sourcePlatform: result.platform || '',
+    extractedAt: result.extractedAt || new Date().toISOString()
+  };
+  $('urlPreviewPlatformBadge').textContent = formatPlatformLabel(result.platform);
+  $('prevTitle').value = p.title || '';
+  $('prevCompany').value = p.company || '';
+  $('prevLocation').value = p.location || '';
+  $('prevWorkMode').value = p.workMode || '';
+  $('prevExperience').value = p.experience || '';
+  $('prevEmail').value = p.email || '';
+  $('prevReqSkills').value = Array.isArray(p.requiredSkills) ? p.requiredSkills.join(', ') : '';
+  $('prevPrefSkills').value = Array.isArray(p.preferredSkills) ? p.preferredSkills.join(', ') : '';
+  $('prevResponsibilities').value = Array.isArray(p.responsibilities) ? p.responsibilities.join('\n') : (p.responsibilities || '');
+  $('prevDescription').value = p.description || '';
+  $('prevSourceMeta').textContent = `Original URL preserved: ${currentUrlExtractionMeta.originalSourceUrl} · Extracted: ${toISTDisplay(currentUrlExtractionMeta.extractedAt)}`;
+
+  const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+  const wBox = $('urlPreviewWarnings');
+  wBox.classList.toggle('hidden', !warnings.length);
+  wBox.innerHTML = warnings.map(w => `<div>${escapeHtml(w)}</div>`).join('');
+  $('urlPreviewCard').classList.remove('hidden');
+}
+
+$('extractUrlBtn')?.addEventListener('click', async () => {
+  if (isExtractingUrl) return;
+  const errBox = $('quickError');
+  errBox.classList.add('hidden');
+  const url = $('sourceUrl').value.trim();
+  if (!url) {
+    setUrlExtractBanner('warning', 'Enter a job source URL first, or paste the job description manually below.');
+    $('sourceUrl').focus();
+    return;
+  }
+
+  const btn = $('extractUrlBtn');
+  isExtractingUrl = true;
+  btn.disabled = true;
+  btn.textContent = 'Extracting…';
+  setUrlExtractBanner('warning', 'Fetching source page and extracting job details…');
+  $('urlPreviewCard').classList.add('hidden');
+
+  try {
+    const result = await api('/api/extract-url', {
+      method: 'POST',
+      body: JSON.stringify({ url })
+    });
+    if (!result || typeof result !== 'object') {
+      throw new Error('Received an invalid extraction response.');
+    }
+    if (!result.ok || result.status === 'blocked' || result.status === 'timeout' || result.status === 'error') {
+      currentUrlExtractionMeta = {
+        originalSourceUrl: result.originalSourceUrl || url,
+        canonicalUrl: result.canonicalUrl || '',
+        sourcePlatform: result.platform || '',
+        extractedAt: result.extractedAt || new Date().toISOString()
+      };
+      const msg = (result.warnings && result.warnings[0]) || result.error || 'Could not extract job details from this URL. Please paste the description manually below.';
+      setUrlExtractBanner('danger', msg);
+      $('jobText').focus();
+      return;
+    }
+    populateUrlPreview(result);
+    if (result.status === 'partial') {
+      setUrlExtractBanner('warning', 'Partial details extracted. Please review missing fields in the preview below before saving.');
+    } else {
+      setUrlExtractBanner('success', 'Job details extracted. Review the editable preview below and click Confirm & Save Job.');
+    }
+  } catch (err) {
+    setUrlExtractBanner('danger', err.message || 'Could not extract job details. Please paste the job description manually below.');
+    $('jobText').focus();
+  } finally {
+    isExtractingUrl = false;
+    btn.disabled = false;
+    btn.textContent = 'Extract from URL';
+  }
+});
+
+$('closeUrlPreviewBtn')?.addEventListener('click', () => $('urlPreviewCard').classList.add('hidden'));
+$('discardUrlPreviewBtn')?.addEventListener('click', () => {
+  $('urlPreviewCard').classList.add('hidden');
+  currentUrlExtractionMeta = null;
+});
+
+$('saveUrlPreviewBtn')?.addEventListener('click', async () => {
+  const errBox = $('quickError');
+  errBox.classList.add('hidden');
+  const title = $('prevTitle').value.trim();
+  const company = $('prevCompany').value.trim();
+  const location = $('prevLocation').value.trim();
+  const workMode = $('prevWorkMode').value.trim();
+  const experience = $('prevExperience').value.trim();
+  const email = $('prevEmail').value.trim();
+  const reqSkills = $('prevReqSkills').value.trim();
+  const prefSkills = $('prevPrefSkills').value.trim();
+  const responsibilities = $('prevResponsibilities').value.trim();
+  const description = $('prevDescription').value.trim();
+  const sourceUrl = currentUrlExtractionMeta?.originalSourceUrl || $('sourceUrl').value.trim();
+
+  const composed = [
+    title && `Job Title: ${title}`,
+    company && `Company: ${company}`,
+    location && `Location: ${location}`,
+    workMode && `Work Mode: ${workMode}`,
+    experience && `Experience: ${experience}`,
+    email && `Contact: ${email}`,
+    reqSkills && `Required Skills: ${reqSkills}`,
+    prefSkills && `Preferred Skills: ${prefSkills}`,
+    responsibilities && `Responsibilities:\n${responsibilities}`,
+    description && `Job Description:\n${description}`
+  ].filter(Boolean).join('\n');
+
+  if (composed.length < 15) {
+    errBox.textContent = 'Complete at least the job title and description before saving.';
+    errBox.classList.remove('hidden');
+    return;
+  }
+
+  const btn = $('saveUrlPreviewBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const job = await api('/api/analyze', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: composed,
+        source: 'url',
+        sourceUrl,
+        sourcePlatform: currentUrlExtractionMeta?.sourcePlatform || '',
+        extractedAt: currentUrlExtractionMeta?.extractedAt || new Date().toISOString()
+      })
+    });
+    $('urlPreviewCard').classList.add('hidden');
+    $('sourceUrl').value = '';
+    $('jobText').value = '';
+    $('urlExtractStatus').classList.add('hidden');
+    currentUrlExtractionMeta = null;
+    await refresh();
+    showToast(job.duplicate ? 'Exact duplicate detected — existing job opened.' : 'Job saved and added to your pipeline.', job.duplicate ? 'warning' : 'success');
+    openEmailModal(job.id);
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Confirm & Save Job';
+  }
+});
+
 $('validateBtn')?.addEventListener('click', async () => {
   const errBox = $('quickError');
   errBox.classList.add('hidden');
@@ -1072,7 +1257,7 @@ let draftGeneration = 0;
 let draftProfileId = '';
 let draftBaseline = '';
 let draftHasSavedContent = false;
-function draftContents() { return JSON.stringify(['emailSubject', 'emailBody', 'coverLetter'].map(id => $(id).value)); }
+function draftContents() { return JSON.stringify(['emailSubject', 'emailBody'].map(id => $(id).value)); }
 
 window.openEmailModal = async id => {
   const j = jobs.find(x => x.id === id);
@@ -1084,10 +1269,9 @@ window.openEmailModal = async id => {
   $('toEmail').value = j.recipient || p.email || '';
   $('emailSubject').value = j.emailDraft?.subject || '';
   $('emailBody').value = j.emailDraft?.body || '';
-  $('coverLetter').value = j.emailDraft?.coverLetter || '';
   draftProfileId = $('profileSelect').value;
   draftBaseline = draftContents();
-  draftHasSavedContent = Boolean(j.emailDraft?.subject || j.emailDraft?.body || j.emailDraft?.coverLetter);
+  draftHasSavedContent = Boolean(j.emailDraft?.subject || j.emailDraft?.body);
   setAttachmentLabel();
   $('modalError').classList.add('hidden');
 
@@ -1109,14 +1293,13 @@ function setAttachmentLabel() {
 
 async function generateDraft(jobId, targetId) {
   const generation = ++draftGeneration;
-  const fields = ['emailSubject', 'emailBody', 'coverLetter', 'actionBtn', 'saveDraftBtn'];
+  const fields = ['emailSubject', 'emailBody', 'actionBtn', 'saveDraftBtn'];
   fields.forEach(id => { $(id).disabled = true; });
   try {
     const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/generate-email`, { method: 'POST', body: JSON.stringify({ profileId: targetId }) });
     if (generation !== draftGeneration || currentJobId !== jobId) return;
     $('emailSubject').value = res.subject || '';
     $('emailBody').value = res.body || '';
-    $('coverLetter').value = res.coverLetter || '';
     draftProfileId = targetId;
     draftBaseline = draftContents();
     return true;
@@ -1153,7 +1336,7 @@ $('saveDraftBtn')?.addEventListener('click', async () => {
   try {
     const saved = await api(`/api/jobs/${encodeURIComponent(currentJobId)}/email`, {
       method: 'POST',
-      body: JSON.stringify({ profileId: $('profileSelect').value, to: $('toEmail').value.trim(), subject: $('emailSubject').value, body: $('emailBody').value, coverLetter: $('coverLetter').value })
+      body: JSON.stringify({ profileId: $('profileSelect').value, to: $('toEmail').value.trim(), subject: $('emailSubject').value, body: $('emailBody').value })
     });
     const idx = jobs.findIndex(j => j.id === currentJobId);
     if (idx >= 0) jobs[idx] = { ...jobs[idx], ...saved };
@@ -1188,13 +1371,40 @@ $('chip-tomorrow-morning')?.addEventListener('click', () => { $('scheduleDateTim
 $('chip-tomorrow-midday')?.addEventListener('click', () => { $('scheduleDateTime').value = formatDateTimeLocal(getTomorrowMidday()); setSendMode('schedule'); });
 $('chip-in-two-hours')?.addEventListener('click', () => { $('scheduleDateTime').value = formatDateTimeLocal(getInTwoHours()); setSendMode('schedule'); });
 
-$('actionBtn')?.addEventListener('click', async () => {
+async function submitEmailAction(confirmPossibleDuplicate = false) {
   const errBox = $('modalError');
-  errBox.classList.add('hidden');
   const to = $('toEmail').value.trim();
   const subject = $('emailSubject').value.trim();
   const body = $('emailBody').value;
   const profileId = $('profileSelect').value;
+
+  if (sendMode === 'now') {
+    $('actionBtnText').textContent = 'Sending…';
+    await api(`/api/jobs/${currentJobId}/send`, {
+      method: 'POST',
+      body: JSON.stringify({ to, subject, body, profileId, confirmPossibleDuplicate })
+    });
+    closeModal();
+    await refresh();
+    showToast('Email accepted by mail server.', 'success');
+  } else {
+    const scheduledAt = new Date($('scheduleDateTime').value);
+    if (isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) throw new Error('Choose a future date and time.');
+    $('actionBtnText').textContent = 'Scheduling…';
+    await api(`/api/jobs/${currentJobId}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify({ to, subject, body, profileId, scheduledAt: scheduledAt.toISOString(), confirmPossibleDuplicate })
+    });
+    closeModal();
+    await refresh();
+    showToast('Email scheduled.', 'success');
+  }
+}
+
+$('actionBtn')?.addEventListener('click', async () => {
+  const errBox = $('modalError');
+  errBox.classList.add('hidden');
+  const to = $('toEmail').value.trim();
 
   if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
     errBox.textContent = 'Enter a valid recipient email address.';
@@ -1204,22 +1414,27 @@ $('actionBtn')?.addEventListener('click', async () => {
 
   $('actionBtn').disabled = true;
   try {
-    if (sendMode === 'now') {
-      $('actionBtnText').textContent = 'Sending…';
-      await api(`/api/jobs/${currentJobId}/send`, { method: 'POST', body: JSON.stringify({ to, subject, body, profileId }) });
-      closeModal();
-      await refresh();
-      showToast('Email accepted by mail server.', 'success');
-    } else {
-      const scheduledAt = new Date($('scheduleDateTime').value);
-      if (isNaN(scheduledAt.getTime()) || scheduledAt <= new Date()) throw new Error('Choose a future date and time.');
-      $('actionBtnText').textContent = 'Scheduling…';
-      await api(`/api/jobs/${currentJobId}/schedule`, { method: 'POST', body: JSON.stringify({ to, subject, body, profileId, scheduledAt: scheduledAt.toISOString() }) });
-      closeModal();
-      await refresh();
-      showToast('Email scheduled.', 'success');
-    }
+    await submitEmailAction(false);
   } catch (err) {
+    if (err.status === 409 && err.data?.requiresConfirmation && err.data?.duplicateType === 'possible_duplicate') {
+      const reasons = (err.data.reasons || []).join(' ');
+      const proceed = await showConfirmDialog({
+        title: 'Possible duplicate application',
+        message: `${reasons || 'A similar application already exists.'} Do you still want to proceed?`,
+        confirmText: sendMode === 'now' ? 'Send Anyway' : 'Schedule Anyway',
+        isDanger: false
+      });
+      if (proceed) {
+        try {
+          await submitEmailAction(true);
+          return;
+        } catch (retryErr) {
+          errBox.textContent = retryErr.message;
+          errBox.classList.remove('hidden');
+        }
+      }
+      return;
+    }
     errBox.textContent = err.message;
     errBox.classList.remove('hidden');
   } finally {

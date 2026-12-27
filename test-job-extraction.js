@@ -3,6 +3,8 @@ const fs = require('fs');
 const vm = require('vm');
 require('./testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
+const TEST_APP_KEY = 'test-job-extraction-key-1234567890';
+process.env.APP_API_KEY = TEST_APP_KEY;
 const app = require('./server');
 const { db, initDatabase } = require('./db');
 const { extractJobDetails, mergeJobDetails, isValidJobUrl } = require('./jobDetails');
@@ -75,7 +77,12 @@ async function run() {
     await new Promise(resolve => server.once('listening', resolve));
     try {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/jobs/${job.id}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ location: 'Mumbai' })
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${TEST_APP_KEY}`
+        },
+        body: JSON.stringify({ location: 'Mumbai' })
       });
       assert.strictEqual(response.status, 200);
       assert.strictEqual((await response.json()).emailDraft.body, 'My edited body');

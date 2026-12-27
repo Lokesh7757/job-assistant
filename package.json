@@ -10,7 +10,8 @@
     "dev": "node --watch server.js",
     "test": "node test-matcher.js && node test-reliability.js && node test-url-normalization.js && node test-pipeline.js && node test-delivery-workflow.js && node test-ranking-refresh.js && node test-pdf-review.js && node test-job-extraction.js && node test-cv-upload.js && node test-pagination.js && node test-auth-security.js",
     "test-email": "node test-gmail.js",
-    "test:mongo": "node test-mongo-integration.js"
+    "test:mongo": "node test-mongo-integration.js",
+    "test:jf140": "node test-jf140-dual-process-mongo.js"
   },
   "engines": {
     "node": ">=20.16.0 <21 || >=22.3.0"
@@ -21,5 +22,8 @@
     "mongoose": "^9.11.1",
     "nodemailer": "^6.10.0",
     "pdf-parse": "^2.4.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }

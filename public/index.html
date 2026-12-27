@@ -192,16 +192,64 @@
             </div>
 
             <div class="form-stack">
+              <div class="form-row url-extract-row">
+                <label class="field" style="flex:1;">
+                  <span>Job Source URL (LinkedIn job, LinkedIn post, or careers page)</span>
+                  <input id="sourceUrl" type="url" placeholder="https://www.linkedin.com/jobs/view/...">
+                </label>
+                <div class="form-actions">
+                  <button id="extractUrlBtn" type="button" class="btn btn-secondary">Extract from URL</button>
+                </div>
+              </div>
+
+              <div id="urlExtractStatus" class="inline-notice hidden" role="status" aria-live="polite"></div>
+
+              <div id="urlPreviewCard" class="validation-card hidden">
+                <div class="section-head">
+                  <div class="validation-title">
+                    <h3>Editable Job Preview</h3>
+                    <span class="badge badge-neutral" id="urlPreviewPlatformBadge">Platform</span>
+                  </div>
+                  <button type="button" class="icon-btn" id="closeUrlPreviewBtn" aria-label="Close preview">✕</button>
+                </div>
+                <div id="urlPreviewWarnings" class="inline-notice warning hidden"></div>
+                <div class="modal-row" style="margin-top:10px;">
+                  <label class="field"><span>Job Title</span><input id="prevTitle" type="text" placeholder="Enter job title"></label>
+                  <label class="field"><span>Company</span><input id="prevCompany" type="text" placeholder="Enter company name"></label>
+                </div>
+                <div class="modal-row" style="margin-top:8px;">
+                  <label class="field"><span>Location</span><input id="prevLocation" type="text" placeholder="e.g. Pune / Remote"></label>
+                  <label class="field"><span>Work Mode</span><input id="prevWorkMode" type="text" placeholder="Remote / Hybrid / On-site"></label>
+                </div>
+                <div class="modal-row" style="margin-top:8px;">
+                  <label class="field"><span>Experience</span><input id="prevExperience" type="text" placeholder="e.g. 2-4 years"></label>
+                  <label class="field"><span>Recruitment Email</span><input id="prevEmail" type="email" placeholder="hr@company.com"></label>
+                </div>
+                <div class="modal-row" style="margin-top:8px;">
+                  <label class="field"><span>Required Skills (comma-separated)</span><input id="prevReqSkills" type="text" placeholder="Node.js, MongoDB"></label>
+                  <label class="field"><span>Preferred Skills (comma-separated)</span><input id="prevPrefSkills" type="text" placeholder="Docker, AWS"></label>
+                </div>
+                <label class="field" style="margin-top:8px;">
+                  <span>Responsibilities</span>
+                  <textarea id="prevResponsibilities" rows="2" placeholder="Optional responsibilities"></textarea>
+                </label>
+                <label class="field" style="margin-top:8px;">
+                  <span>Job Description</span>
+                  <textarea id="prevDescription" rows="5" placeholder="Review or complete the extracted job description"></textarea>
+                </label>
+                <div class="helper-text" id="prevSourceMeta" style="margin-top:6px;"></div>
+                <div class="card-actions" style="justify-content:flex-end; margin-top:10px;">
+                  <button type="button" class="btn btn-secondary" id="discardUrlPreviewBtn">Discard</button>
+                  <button type="button" class="btn btn-primary" id="saveUrlPreviewBtn">Confirm &amp; Save Job</button>
+                </div>
+              </div>
+
               <label class="field">
-                <span>Job Description</span>
+                <span>Job Description (manual input / fallback)</span>
                 <textarea id="jobText" rows="7" placeholder="Paste the full job posting (title, company, location, experience, skills, contact email)..."></textarea>
               </label>
 
               <div class="form-row">
-                <label class="field" style="flex:1;">
-                  <span>Source URL (optional)</span>
-                  <input id="sourceUrl" type="url" placeholder="https://linkedin.com/jobs/...">
-                </label>
                 <div class="form-actions">
                   <button id="validateBtn" type="button" class="btn btn-secondary">Validate &amp; Review</button>
                   <button id="analyzeBtn" type="button" class="btn btn-primary">Save &amp; Prepare Email</button>
@@ -210,7 +258,7 @@
             </div>
 
             <div id="quickError" class="error-banner hidden" role="alert"></div>
-            <div id="extractionStatus" class="helper-text" role="status" aria-live="polite">Paste a job description to preview extracted fields.</div>
+            <div id="extractionStatus" class="helper-text" role="status" aria-live="polite">Paste a job description or extract from a public URL to preview fields.</div>
             <div id="extractionPreview" class="detail-grid hidden"></div>
 
             <div id="validationPreview" class="validation-card hidden">
@@ -458,12 +506,7 @@
 
         <label class="field">
           <span>Email Body</span>
-          <textarea id="emailBody" rows="7"></textarea>
-        </label>
-
-        <label class="field">
-          <span>Cover Letter Draft</span>
-          <textarea id="coverLetter" rows="4"></textarea>
+          <textarea id="emailBody" rows="8"></textarea>
         </label>
 
         <div class="modal-inline-row">

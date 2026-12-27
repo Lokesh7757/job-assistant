@@ -8,6 +8,8 @@ const { initDatabase, db } = require('./db');
 const { getPipeline, updatePipeline, TRANSITIONS } = require('./applicationPipeline');
 const { refreshSavedRankings } = require('./rankingRefresh');
 const { extractJobDetails, mergeJobDetails, isValidJobUrl, isValidJobTitle, cleanCandidateTitle } = require('./jobDetails');
+const { buildDescriptionFingerprint, evaluateDuplicate } = require('./duplicateDetector');
+const { extractJobFromUrl, detectPlatform, validateSourceUrl } = require('./urlExtractor');
 const {
   isValidProfileId,
   slugifyProfileId,
@@ -21,6 +23,7 @@ const pdfUploadJson = express.json({ limit: '15mb' });
 const { hasPaginationQuery } = require('./pagination');
 let smtpTransportFactory = options => nodemailer.createTransport(options);
 const DEFAULT_MAX_CONFIRMED_RETRIES = 2;
+const inFlightDuplicateKeys = new Set();
 
 const ROOT = __dirname;
 const RESUMES_DIR = process.env.NODE_ENV === 'test' && process.env.JOBFLOW_TEST_RESUMES_DIR
@@ -489,7 +492,7 @@ function buildJobFingerprint(parsed = {}, canonicalUrl = '') {
   return rawFp;
 }
 
-async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText = '') {
+async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText = '', meta = {}) {
   if (!isValidJobUrl(sourceUrl)) throw new Error('Enter a valid HTTP or HTTPS job URL.');
   const parsed = parseJob(raw, sourceText);
   const validation = validateJobDescription(raw, sourceUrl, parsed);
@@ -504,26 +507,52 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
   const chosen = ranking[0];
   const allProfiles = await getAllProfiles();
   const profile = allProfiles.find(p => p.id === chosen.id) || allProfiles[0];
-  const email = await buildEmail(parsed, chosen);
+  const rawEmail = await buildEmail(parsed, chosen);
+  const email = { subject: rawEmail.subject, body: rawEmail.body };
 
   // Determine the best LinkedIn URL: sourceUrl passed by caller takes priority
   const isLinkedIn = u => /linkedin\.com/i.test(u);
   const candidateUrl = isLinkedIn(sourceUrl) ? sourceUrl
     : (parsed.linkedinUrl || sourceUrl || parsed.url || '');
   const canonicalUrl = candidateUrl ? normalizeJobUrl(candidateUrl) : '';
+  const descriptionFingerprint = buildDescriptionFingerprint(parsed.raw || raw);
+  const urlValidation = sourceUrl ? validateSourceUrl(sourceUrl) : { valid: false };
+  const sourcePlatform = meta.sourcePlatform || (urlValidation.valid ? detectPlatform(urlValidation.url) : '');
+  const extractedAt = meta.extractedAt || (sourceUrl ? new Date().toISOString() : null);
 
   const fingerprint = buildJobFingerprint(parsed, canonicalUrl);
 
-  const existing = fingerprint ? await db.findExistingJob(fingerprint) : null;
-  if (existing) {
+  // Intelligent opportunity-based duplicate check across existing pipeline jobs
+  const allExisting = await db.getAllJobs();
+  const candidateCheck = {
+    sourceUrl: canonicalUrl,
+    originalSourceUrl: sourceUrl,
+    linkedinUrl: isLinkedIn(parsed.linkedinUrl) ? normalizeJobUrl(parsed.linkedinUrl)
+      : (isLinkedIn(sourceUrl) ? normalizeJobUrl(sourceUrl) : ''),
+    parsed,
+    descriptionFingerprint,
+    recipient: parsed.email || ''
+  };
+  const dupCheck = evaluateDuplicate(candidateCheck, allExisting, {
+    normalizeJobUrl,
+    linkedInJobIdentityUrl
+  });
+
+  if (dupCheck.classification === 'exact_duplicate' && dupCheck.matchedJob) {
     return {
-      ...existing,
+      ...dupCheck.matchedJob,
       duplicate: true,
-      warnings: ['Duplicate job: An identical posting exists in your pipeline.']
+      duplicateType: 'exact_duplicate',
+      matchedJobId: dupCheck.matchedJobId,
+      warnings: dupCheck.reasons
     };
   }
 
   const generatedId = makeId();
+  const duplicateWarnings = dupCheck.classification === 'possible_duplicate'
+    ? dupCheck.reasons.map(r => `Possible duplicate: ${r}`)
+    : [];
+
   const job = {
     id: generatedId,
     jobId: generatedId,
@@ -531,8 +560,10 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
     source,
     sourceUrl: canonicalUrl,
     originalSourceUrl: sourceUrl,
-    linkedinUrl: isLinkedIn(parsed.linkedinUrl) ? normalizeJobUrl(parsed.linkedinUrl)
-      : (isLinkedIn(sourceUrl) ? normalizeJobUrl(sourceUrl) : ''),
+    sourcePlatform,
+    extractedAt,
+    linkedinUrl: candidateCheck.linkedinUrl,
+    descriptionFingerprint,
     parsed,
     ranking,
     selectedProfileId: profile.id,
@@ -543,6 +574,7 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
     ...(fingerprint ? { fingerprint } : {}),
     failureReason: '',
     validationWarnings: [
+      ...duplicateWarnings,
       ...(validation.warnings || []),
       ...((!parsed.title || parsed.details?.titleConfidence === 'low')
         ? ['Job title could not be extracted confidently; please review manually.']
@@ -553,8 +585,24 @@ async function analyzeAndSave(raw, source = 'manual', sourceUrl = '', sourceText
   };
 
   const inserted = await db.insertJobIfFingerprintFree(job);
-  if (inserted.duplicate) return { ...inserted.job, duplicate: true, warnings: ['Duplicate job: An identical posting exists in your pipeline.'] };
-  return inserted.job;
+  if (inserted.duplicate) {
+    return {
+      ...inserted.job,
+      duplicate: true,
+      duplicateType: 'exact_duplicate',
+      matchedJobId: inserted.job.id || inserted.job.jobId,
+      warnings: ['Duplicate job: An identical posting exists in your pipeline.']
+    };
+  }
+  return {
+    ...inserted.job,
+    ...(dupCheck.classification === 'possible_duplicate' ? {
+      possibleDuplicate: true,
+      duplicateType: 'possible_duplicate',
+      matchedJobId: dupCheck.matchedJobId,
+      duplicateReasons: dupCheck.reasons
+    } : {})
+  };
 }
 
 // Structured scheduler logging (never logs secrets, tokens, or message bodies)
@@ -1262,6 +1310,28 @@ app.post('/api/extract-job', (req, res) => {
   res.json({ parsed, warnings });
 });
 
+app.post('/api/extract-url', async (req, res) => {
+  try {
+    const rawUrl = cleanText(req.body?.url || req.body?.sourceUrl);
+    const result = await extractJobFromUrl(rawUrl);
+    return res.status(result.status === 'invalid_url' ? 400 : 200).json(result);
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      status: 'error',
+      platform: 'unknown',
+      originalSourceUrl: cleanText(req.body?.url || req.body?.sourceUrl),
+      canonicalUrl: '',
+      extractedAt: new Date().toISOString(),
+      parsed: null,
+      warnings: ['Unexpected error while extracting job URL. Paste the job description manually below.'],
+      missingFields: [],
+      error: err.message || 'Extraction error',
+      fallbackRequired: true
+    });
+  }
+});
+
 app.post('/api/validate', async (req, res) => {
   const raw = cleanText(req.body?.text);
   const sourceUrl = cleanText(req.body?.sourceUrl);
@@ -1280,18 +1350,28 @@ app.post('/api/validate', async (req, res) => {
   }
 
   const ranking = await scoreProfiles(parsed);
-  // Use LinkedIn URL preferentially for fingerprint
   const isLinkedIn = u => /linkedin\.com/i.test(u);
   const canonicalForFp = isLinkedIn(sourceUrl) ? sourceUrl : (parsed.linkedinUrl || parsed.url || sourceUrl);
-  const fingerprint = buildJobFingerprint(parsed, canonicalForFp);
-  const existing = fingerprint ? await db.findExistingJob(fingerprint) : null;
+  const canonicalUrl = canonicalForFp ? normalizeJobUrl(canonicalForFp) : '';
+  const allExisting = await db.getAllJobs();
+  const duplicateCheck = evaluateDuplicate({
+    sourceUrl: canonicalUrl,
+    originalSourceUrl: sourceUrl,
+    linkedinUrl: isLinkedIn(canonicalForFp) ? canonicalUrl : '',
+    parsed,
+    descriptionFingerprint: buildDescriptionFingerprint(parsed.raw || raw),
+    recipient: parsed.email || ''
+  }, allExisting, { normalizeJobUrl, linkedInJobIdentityUrl });
 
-  if (existing) {
-    validation.warnings.unshift('⚠️ Warning: A matching job is already present in your pipeline.');
+  if (duplicateCheck.classification === 'exact_duplicate') {
+    validation.warnings.unshift(`Exact duplicate: ${duplicateCheck.reasons.join(' ')}`);
+  } else if (duplicateCheck.classification === 'possible_duplicate') {
+    validation.warnings.unshift(`Possible duplicate: ${duplicateCheck.reasons.join(' ')}`);
   }
 
   const bestProfile = ranking[0];
-  const emailDraft = await buildEmail(parsed, bestProfile);
+  const rawDraft = await buildEmail(parsed, bestProfile);
+  const emailDraft = { subject: rawDraft.subject, body: rawDraft.body };
 
   res.json({
     isValid: true,
@@ -1302,8 +1382,15 @@ app.post('/api/validate', async (req, res) => {
     ranking,
     recommendedProfile: bestProfile,
     emailDraft,
-    isDuplicate: Boolean(existing),
-    existingJobId: existing?.id || null
+    isDuplicate: duplicateCheck.classification === 'exact_duplicate',
+    isPossibleDuplicate: duplicateCheck.classification === 'possible_duplicate',
+    duplicateCheck: {
+      classification: duplicateCheck.classification,
+      matchedJobId: duplicateCheck.matchedJobId,
+      reasons: duplicateCheck.reasons,
+      signals: duplicateCheck.signals
+    },
+    existingJobId: duplicateCheck.matchedJobId || null
   });
 });
 
@@ -1313,7 +1400,16 @@ app.post('/api/analyze', async (req, res) => {
     return res.status(400).json({ error: 'Please paste a job post with at least a few details.' });
   }
   try {
-    const job = await analyzeAndSave(raw, 'manual', cleanText(req.body?.sourceUrl), cleanText(req.body?.sourceText));
+    const job = await analyzeAndSave(
+      raw,
+      cleanText(req.body?.source) || 'manual',
+      cleanText(req.body?.sourceUrl),
+      cleanText(req.body?.sourceText),
+      {
+        sourcePlatform: cleanText(req.body?.sourcePlatform),
+        extractedAt: req.body?.extractedAt || null
+      }
+    );
     res.json(job);
   } catch (e) {
     res.status(400).json({ error: e.message || 'Failed to analyze job post.' });
@@ -1334,11 +1430,15 @@ app.post('/api/jobs/:id/email', async (req, res) => {
 
     job.selectedProfileId = profile.id;
     job.selectedResumeFile = profile.resumeFile;
-    job.emailDraft = {
+    const nextDraft = {
       subject: cleanText(req.body.subject) || defaultEmail.subject,
-      body: typeof req.body.body === 'string' ? req.body.body : defaultEmail.body,
-      coverLetter: typeof req.body.coverLetter === 'string' ? req.body.coverLetter : defaultEmail.coverLetter
+      body: typeof req.body.body === 'string' ? req.body.body : defaultEmail.body
     };
+    // Preserve historical coverLetter if already stored on legacy records, without generating new ones
+    if (job.emailDraft?.coverLetter) {
+      nextDraft.coverLetter = job.emailDraft.coverLetter;
+    }
+    job.emailDraft = nextDraft;
     job.recipient = cleanText(req.body.to) || job.recipient || job.parsed?.email || '';
 
     const saved = await db.saveJob(job);
@@ -1348,13 +1448,78 @@ app.post('/api/jobs/:id/email', async (req, res) => {
   }
 });
 
+// Concurrency-safe opportunity duplicate guard for send & schedule
+async function checkApplicationDuplicateGuard(job, reqBody = {}) {
+  const allJobs = await db.getAllJobs();
+  const activeOrSent = allJobs.filter(j => {
+    const id = j.id || j.jobId;
+    if (id === (job.id || job.jobId)) return false;
+    return ['Email sent', 'Scheduled', 'Sending', 'Ambiguous'].includes(j.status) || Boolean(j.sentAt);
+  });
+  const candidate = {
+    ...job,
+    recipient: cleanText(reqBody.to) || job.recipient || job.parsed?.email || ''
+  };
+  const check = evaluateDuplicate(candidate, activeOrSent, {
+    excludeJobId: job.id || job.jobId,
+    normalizeJobUrl,
+    linkedInJobIdentityUrl
+  });
+  if (check.classification === 'exact_duplicate') {
+    return {
+      blocked: true,
+      status: 409,
+      payload: {
+        error: `Duplicate application blocked: ${check.reasons.join(' ')}`,
+        duplicateType: 'exact_duplicate',
+        matchedJobId: check.matchedJobId,
+        reasons: check.reasons,
+        signals: check.signals
+      }
+    };
+  }
+  if (check.classification === 'possible_duplicate' && !reqBody.confirmPossibleDuplicate) {
+    return {
+      blocked: true,
+      status: 409,
+      payload: {
+        error: `Possible duplicate application detected: ${check.reasons.join(' ')}`,
+        duplicateType: 'possible_duplicate',
+        requiresConfirmation: true,
+        matchedJobId: check.matchedJobId,
+        reasons: check.reasons,
+        signals: check.signals
+      }
+    };
+  }
+  return { blocked: false, check };
+}
+
 // Instant Send
 app.post('/api/jobs/:id/send', rateLimitEmailSending, async (req, res) => {
+  const lockKey = `send:${req.params.id}`;
+  if (inFlightDuplicateKeys.has(lockKey)) {
+    return res.status(409).json({ error: 'A send request for this application is already in progress.' });
+  }
+  inFlightDuplicateKeys.add(lockKey);
+  let claimedJob = null;
+  let previousStatus = '';
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
 
-    const result = await sendEmailForJob(job, req.body);
+    const guard = await checkApplicationDuplicateGuard(job, req.body || {});
+    if (guard.blocked) {
+      return res.status(guard.status).json(guard.payload);
+    }
+
+    previousStatus = job.status || 'Draft';
+    claimedJob = await db.claimJobForSend(job.id);
+    if (!claimedJob) {
+      return res.status(409).json({ error: 'A send request for this application is already in progress, sent, or awaiting reconciliation.' });
+    }
+
+    const result = await sendEmailForJob(claimedJob, req.body);
     res.json({
       ok: true,
       message: 'Email accepted by the SMTP provider. Inbox delivery is not confirmed.',
@@ -1362,15 +1527,44 @@ app.post('/api/jobs/:id/send', rateLimitEmailSending, async (req, res) => {
       job: result.job
     });
   } catch (e) {
+    if (claimedJob) {
+      try {
+        const latestJob = await db.getJobById(claimedJob.id);
+        if (latestJob && latestJob.status === 'Sending') {
+          const attempts = await db.getEmailAttemptsForJob(claimedJob.id);
+          const hasUnresolvedAttempt = Array.isArray(attempts) && attempts.some(
+            a => a.status === 'in_flight' || a.status === 'ambiguous' || a.status === 'accepted_by_provider'
+          );
+          if (!hasUnresolvedAttempt) {
+            latestJob.status = previousStatus;
+            await db.saveJob(latestJob);
+          }
+        }
+      } catch {
+        // Keep Sending status to prevent accidental duplicate send on state error
+      }
+    }
     res.status(400).json({ error: e.message });
+  } finally {
+    inFlightDuplicateKeys.delete(lockKey);
   }
 });
 
 // Schedule Email for Later
 app.post('/api/jobs/:id/schedule', async (req, res) => {
+  const lockKey = `schedule:${req.params.id}`;
+  if (inFlightDuplicateKeys.has(lockKey)) {
+    return res.status(409).json({ error: 'A schedule request for this application is already in progress.' });
+  }
+  inFlightDuplicateKeys.add(lockKey);
   try {
     const job = await db.getJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found.' });
+
+    const guard = await checkApplicationDuplicateGuard(job, req.body || {});
+    if (guard.blocked) {
+      return res.status(guard.status).json(guard.payload);
+    }
 
     const scheduledDate = parseScheduledAtUTC(req.body.scheduledAt);
     if (!scheduledDate) {
@@ -1389,35 +1583,59 @@ app.post('/api/jobs/:id/schedule', async (req, res) => {
     const allProfiles = await getAllProfiles();
     const profile = allProfiles.find(p => p.id === profileId) || allProfiles[0];
 
-    job.status = 'Scheduled';
-    job.scheduledAt = scheduledDate.toISOString();
-    job.scheduledAtIST = toISTString(scheduledDate);
-    job.failureReason = '';
-    job.recipient = rawTo;
-    job.selectedProfileId = profile.id;
-    job.selectedResumeFile = profile.resumeFile;
-    job.emailDraft = {
+    const previousStatus = job.status || 'Draft';
+    const nextEmailDraft = {
       ...job.emailDraft,
       subject: cleanText(req.body.subject) || job.emailDraft?.subject,
       body: typeof req.body.body === 'string' ? req.body.body : job.emailDraft?.body
     };
-
-    const updated = await db.saveJob(job);
+    const updated = await db.claimJobForSchedule(job.id, {
+      scheduledAt: scheduledDate.toISOString(),
+      scheduledAtIST: toISTString(scheduledDate),
+      recipient: rawTo,
+      selectedProfileId: profile.id,
+      selectedResumeFile: profile.resumeFile,
+      emailDraft: nextEmailDraft,
+      schedulePreviousStatus: previousStatus
+    });
+    if (!updated) {
+      return res.status(409).json({
+        error: 'This job is already scheduled, sending, sent, or awaiting reconciliation.'
+      });
+    }
 
     // Create durable ScheduledEvent in Outbox
     const eventId = makeId();
-    await db.createScheduledEvent({
-      eventId,
-      jobId: job.id,
-      scheduledAt: scheduledDate,
-      status: 'pending',
-      payload: {
-        recipient: rawTo,
-        profileId: profile.id,
-        subject: job.emailDraft.subject,
-        body: job.emailDraft.body
+    try {
+      await db.createScheduledEvent({
+        eventId,
+        jobId: job.id,
+        scheduledAt: scheduledDate,
+        status: 'pending',
+        payload: {
+          recipient: rawTo,
+          profileId: profile.id,
+          subject: nextEmailDraft.subject,
+          body: nextEmailDraft.body
+        }
+      });
+      await db.confirmScheduleReservation(job.id);
+    } catch (eventErr) {
+      // Revert job status if we could not create the active ScheduledEvent
+      const latest = await db.getJobById(job.id);
+      if (latest && latest.status === 'Scheduled') {
+        latest.status = previousStatus;
+        latest.scheduledAt = null;
+        latest.scheduledAtIST = '';
+        latest.scheduleReservationExpiresAt = null;
+        latest.schedulePreviousStatus = '';
+        await db.saveJob(latest).catch(() => {});
       }
-    });
+      if (eventErr && eventErr.code === 11000) {
+        return res.status(409).json({ error: 'An active scheduled event already exists for this job.' });
+      }
+      throw eventErr;
+    }
 
     // Log Activity for Audit Trail
     await db.logActivity({
@@ -1437,6 +1655,8 @@ app.post('/api/jobs/:id/schedule', async (req, res) => {
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
+  } finally {
+    inFlightDuplicateKeys.delete(lockKey);
   }
 });
 
@@ -1805,8 +2025,7 @@ app.post('/api/jobs/:id/generate-email', async (req, res) => {
       resumeFile: profile.resumeFile,
       displayName: profile.displayName,
       subject: email.subject,
-      body: email.body,
-      coverLetter: email.coverLetter
+      body: email.body
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -1893,6 +2112,9 @@ module.exports.isSchedulerDisabled = isSchedulerDisabled;
 module.exports.normalizeJobUrl = normalizeJobUrl;
 module.exports.buildJobFingerprint = buildJobFingerprint;
 module.exports.analyzeAndSave = analyzeAndSave;
+module.exports.evaluateDuplicate = evaluateDuplicate;
+module.exports.buildDescriptionFingerprint = buildDescriptionFingerprint;
+module.exports.extractJobFromUrl = extractJobFromUrl;
 
 function validateProductionConfig() {
   if (process.env.NODE_ENV !== 'production') return;
