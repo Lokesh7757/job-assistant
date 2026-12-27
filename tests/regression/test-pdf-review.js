@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { reviewPdf, summarizeCvText } = require('./pdfReview');
+const { reviewPdf, summarizeCvText } = require('../../pdfReview');
 
 // Generate a small synthetic PDF so tests never read personal resumes.
 function fixture(lines) {

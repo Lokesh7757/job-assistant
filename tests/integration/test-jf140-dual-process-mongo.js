@@ -12,7 +12,8 @@
 const assert = require('assert');
 const { spawn } = require('child_process');
 const mongoose = require('mongoose');
-const { inspectAndEnsureConcurrencyIndexes } = require('./migrations/add-concurrency-indexes');
+const { requireIsolatedMongoTest } = require('../helpers/mongo-test-safety');
+const { inspectAndEnsureConcurrencyIndexes } = require('../../migrations/add-concurrency-indexes');
 
 const RUN_PREFIX = `jf140-${Date.now()}`;
 const WORKER_KEY = 'jf140-worker-key-123456';
@@ -34,6 +35,7 @@ function getValidatedTestDbName(uri) {
 
 function getValidatedTestUriOrFail() {
   const uri = (process.env.JOBFLOW_MONGODB_TEST_URI || '').trim();
+  requireIsolatedMongoTest(uri, 'jobflow_jf140_test');
   if (!uri) {
     console.error('FAIL-CLOSED: JOBFLOW_MONGODB_TEST_URI is missing. Refusing to fall back to MONGODB_URI.');
     process.exit(1);
@@ -53,8 +55,8 @@ if (process.argv[2] === '--worker') {
     process.env.APP_API_KEY = process.env.JF140_WORKER_KEY || WORKER_KEY;
     process.env.CRON_SECRET = process.env.JF140_CRON_KEY || CRON_KEY;
 
-    const app = require('./server');
-    const { initDatabase } = require('./db');
+    const app = require('../../server');
+    const { initDatabase } = require('../../db');
     await initDatabase({ forceReinit: true });
 
     let smtpCalls = 0;
@@ -90,7 +92,7 @@ if (process.argv[2] === '--worker') {
   process.env.SCHEDULER_ENABLED = 'false';
   process.env.MONGODB_URI = testUri;
 
-  const { db, initDatabase } = require('./db');
+  const { db, initDatabase } = require('../../db');
 
   const startWorker = () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [__filename, '--worker'], {

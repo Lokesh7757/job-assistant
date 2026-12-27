@@ -1,6 +1,6 @@
 const assert = require('assert');
-const { getPipeline, updatePipeline, addBusinessDays, todayInIndia } = require('./applicationPipeline');
-const { buildRoleSpecificEmail, scoreProfilesAdvanced } = require('./matchingEngine');
+const { getPipeline, updatePipeline, addBusinessDays, todayInIndia } = require('../../applicationPipeline');
+const { buildRoleSpecificEmail, scoreProfilesAdvanced } = require('../../matchingEngine');
 
 const tests = [];
 const test = (name, run) => tests.push([name, run]);

@@ -1,6 +1,11 @@
 require('dotenv').config();
 const nodemailer = require('nodemailer');
 
+if (process.env.ALLOW_GMAIL_VERIFY !== '1') {
+  console.error('Gmail SMTP verification is disabled. Set ALLOW_GMAIL_VERIFY=1 for this manual diagnostic.');
+  process.exit(1);
+}
+
 const user = (process.env.GMAIL_USER || '').trim();
 const rawPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
 const pass = rawPass.replace(/\s/g, '');
@@ -8,8 +13,7 @@ const pass = rawPass.replace(/\s/g, '');
 console.log('--------------------------------------------------');
 console.log('Testing Gmail SMTP Connection');
 console.log('--------------------------------------------------');
-console.log(`Email address : ${user || '(not set)'}`);
-console.log(`Password length: ${pass ? pass.length + ' characters' : '(not set)'}`);
+console.log(`Credentials configured: ${Boolean(user && pass)}`);
 console.log('Connecting to smtp.gmail.com:465 ...\n');
 
 if (!user || !pass) {
@@ -25,7 +29,7 @@ const transporter = nodemailer.createTransport({
 transporter.verify((err) => {
   if (err) {
     console.error('❌ Google rejected the login credentials:');
-    console.error(`   ${err.message}\n`);
+    console.error('SMTP verification failed. Check the configured credentials and network access.');
     console.log('Why did Google reject this?');
     console.log('1. The App Password in .env has expired, was revoked, or had a typo.');
     console.log('2. Make sure 2-Step Verification is turned ON for this Google account:');

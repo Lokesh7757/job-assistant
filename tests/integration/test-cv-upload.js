@@ -12,7 +12,7 @@ const {
   validatePdfUpload,
   decodeBase64Pdf,
   storePdfSafely
-} = require('./cvStorage');
+} = require('../../cvStorage');
 
 const VALID_PDF = Buffer.from('%PDF-1.4\n% Synthetic test fixture\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n', 'latin1');
 

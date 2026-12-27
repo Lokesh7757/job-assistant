@@ -1,15 +1,18 @@
 const assert = require('assert');
 const crypto = require('crypto');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 const { execFileSync } = require('child_process');
 require('dotenv').config();
+const { requireIsolatedMongoTest } = require('../helpers/mongo-test-safety');
+requireIsolatedMongoTest((process.env.JOBFLOW_MONGODB_TEST_URI || '').trim(), 'jobflow_integration_test');
+process.env.DB_AUTO_MIGRATE = 'true';
 
 if (process.env.JOBFLOW_MONGODB_TEST_URI) {
   process.env.MONGODB_URI = process.env.JOBFLOW_MONGODB_TEST_URI;
 }
 
 const mongoose = require('mongoose');
-const { initDatabase, resetDatabaseStateForTests, db } = require('./db');
+const { initDatabase, resetDatabaseStateForTests, db } = require('../../db');
 
 async function run() {
   const uri = (process.env.JOBFLOW_MONGODB_TEST_URI || '').trim();
@@ -178,7 +181,7 @@ async function run() {
   await initDatabase({ forceReinit: true }); // Idempotent rerun
 
   // Verify rollback + re-application via initDatabase
-  const { rollbackDuplicateResolution } = require('./migrations/resolve-duplicate-fingerprints');
+  const { rollbackDuplicateResolution } = require('../../migrations/resolve-duplicate-fingerprints');
   const rb = await rollbackDuplicateResolution(mongoose.connection.db, [dupArchiveId]);
   assert.strictEqual(rb.restored, 1, 'Rollback must restore archived duplicate');
   await db.Migration.deleteMany({ version: { $in: ['v1_5_resolve_duplicate_job_fingerprints', 'v2_job_fingerprint_unique_sparse'] } });
@@ -189,7 +192,7 @@ async function run() {
   // 5. Require server.js after test env is active (with test mode & scheduler disabled)
   process.env.NODE_ENV = 'test';
   process.env.SCHEDULER_ENABLED = 'false';
-  const app = require('./server');
+  const app = require('../../server');
 
   // 6. Test normalized URL fingerprinting & concurrent duplicate job ingestion
   const linkedinJobId = `99887766${suffix.slice(0, 4)}`;
@@ -410,7 +413,7 @@ async function run() {
   app.resetSmtpTransport();
 
   // 14. Ranking refresh persists full explanations and preserves the chosen draft.
-  const { refreshSavedRankings } = require('./rankingRefresh');
+  const { refreshSavedRankings } = require('../../rankingRefresh');
   const rankJobId = `mongo-ranking-${suffix}`;
   await db.saveJob({ id: rankJobId, status: 'Saved', selectedProfileId: 'react', emailDraft: { body: 'Reviewed draft' },
     parsed: { title: 'Node.js Developer', raw: 'Requirements: Node.js and MongoDB', company: 'Example' } });

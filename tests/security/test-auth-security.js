@@ -2,8 +2,8 @@ const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const { isolateTestStore } = require('./testStore');
-const { hashPassword, verifyPassword, parseCookies, SESSION_COOKIE_NAME } = require('./auth');
+const { isolateTestStore } = require('../helpers/testStore');
+const { hashPassword, verifyPassword, parseCookies, SESSION_COOKIE_NAME } = require('../../auth');
 
 function requestJson({ port, method = 'GET', urlPath, headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
@@ -51,7 +51,7 @@ async function run() {
   assert.strictEqual(verifyPassword(adminPass, 'plaintext'), false);
 
   // 2. Ensure APP_API_KEY & secrets are never present in frontend assets
-  const publicDir = path.join(__dirname, 'public');
+  const publicDir = path.join(__dirname, '..', '..', 'public');
   for (const file of fs.readdirSync(publicDir)) {
     const content = fs.readFileSync(path.join(publicDir, file), 'utf8');
     assert.strictEqual(content.includes('APP_API_KEY'), false, `Frontend file ${file} must not reference APP_API_KEY`);
@@ -59,8 +59,8 @@ async function run() {
     assert.strictEqual(content.includes(appKey), false, `Frontend file ${file} must not contain test API key`);
   }
 
-  const app = require('./server');
-  const { db } = require('./db');
+  const app = require('../../server');
+  const { db } = require('../../db');
   const server = app.listen(0);
   const port = server.address().port;
 
@@ -170,7 +170,7 @@ async function run() {
 
     // 8. Expired session rejected
     await db.createAuthSession({
-      tokenHash: require('./auth').hashToken('expired-token-xyz'),
+      tokenHash: require('../../auth').hashToken('expired-token-xyz'),
       username: adminUser,
       csrfToken: 'csrf-expired',
       expiresAt: new Date(Date.now() - 60000)

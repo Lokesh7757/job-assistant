@@ -3,7 +3,9 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
+const { validateMongoUri } = require('./config/mongo-config');
 const { resolveDuplicateFingerprints } = require('./migrations/resolve-duplicate-fingerprints');
+const { verifyJobSendLockIndex: verifyJobSendLockIndexInDb } = require('./migrations/add-jobsendlock-index');
 const {
   escapeRegex,
   parsePaginationParams,
@@ -23,6 +25,7 @@ let isDbInitialized = false;
 let storageMode = null; // 'mongodb' | 'local' | null
 let mongoConnectionError = null;
 let migrationError = null;
+let _jobSendLockIndexVerified = false;
 let _initPromise = null;
 let _initUri = null;
 
@@ -156,6 +159,29 @@ EmailAttemptSchema.index(
   { unique: true, partialFilterExpression: { status: 'in_flight' }, name: 'uniq_attempt_inflight_key' }
 );
 
+// JF-144: Dedicated mutable per-job send lock (compatible with append-only EmailAttempt history).
+const JobSendLockSchema = new mongoose.Schema({
+  jobId: { type: String, required: true, index: false },
+  status: {
+    type: String,
+    enum: ['free', 'locked', 'ambiguous', 'accepted'],
+    default: 'free',
+    index: true
+  },
+  ownerId: { type: String, default: '' },
+  eventId: { type: String, default: '' },
+  attemptId: { type: String, default: '' },
+  fencingToken: { type: Number, default: 0 },
+  acquiredAt: { type: Date, default: null },
+  leaseExpiresAt: { type: Date, default: null, index: true },
+  releasedAt: { type: Date, default: null },
+  lastOutcome: { type: String, default: '' },
+  providerMessageId: { type: String, default: '' },
+  lastError: { type: String, default: '' }
+}, { timestamps: true, autoIndex: false });
+JobSendLockSchema.index({ jobId: 1 }, { unique: true, name: 'uniq_jobsendlocks_jobId' });
+JobSendLockSchema.index({ status: 1, leaseExpiresAt: 1 });
+
 const ScheduledEventSchema = new mongoose.Schema({
   eventId: { type: String, required: true, unique: true, index: true },
   jobId: { type: String, required: true, index: true },
@@ -236,6 +262,7 @@ const AuthSessionSchema = new mongoose.Schema({
 const Job = mongoose.model('Job', JobSchema);
 const Application = mongoose.model('Application', ApplicationSchema);
 const EmailAttempt = mongoose.model('EmailAttempt', EmailAttemptSchema);
+const JobSendLock = mongoose.model('JobSendLock', JobSendLockSchema);
 const ScheduledEvent = mongoose.model('ScheduledEvent', ScheduledEventSchema);
 const ActivityLog = mongoose.model('ActivityLog', ActivityLogSchema);
 const SystemHealth = mongoose.model('SystemHealth', SystemHealthSchema);
@@ -265,6 +292,7 @@ function readLocalData() {
       jobs: [],
       applications: [],
       emailAttempts: [],
+      sendLocks: [],
       scheduledEvents: [],
       activityLogs: [],
       systemHealth: {},
@@ -424,7 +452,7 @@ async function runMigrations(options = {}) {
 }
 
 async function verifyAllModelIndexes() {
-  await Promise.all([Job, Application, EmailAttempt, ScheduledEvent, ActivityLog, SystemHealth, CandidateProfile, Migration, AuthSession].map(model => model.createIndexes()));
+  await Promise.all([Job, Application, EmailAttempt, JobSendLock, ScheduledEvent, ActivityLog, SystemHealth, CandidateProfile, Migration, AuthSession].map(model => model.createIndexes()));
 
   const jobIndexes = await Job.collection.indexes();
   const fpIdx = jobIndexes.find(i => i.key && i.key.fingerprint === 1);
@@ -476,6 +504,7 @@ async function initDatabase(options = {}) {
     });
     isMongoConnected = false;
     isDbInitialized = false;
+    _jobSendLockIndexVerified = false;
     _initPromise = null;
   }
 
@@ -508,6 +537,7 @@ async function initDatabase(options = {}) {
 
     // Phase 1: Connection
     try {
+      validateMongoUri(uri);
       if (mongoose.connection.readyState !== 1 || _initUri !== uri) {
         if (mongoose.connection.readyState !== 0 && _initUri !== uri) {
           await mongoose.disconnect();
@@ -519,40 +549,47 @@ async function initDatabase(options = {}) {
       _initUri = uri;
       mongoConnectionError = null;
     } catch (err) {
-      err.dbPhase = 'connection';
+      err.dbPhase = err.dbPhase || 'connection';
       isMongoConnected = false;
       isDbInitialized = false;
       mongoConnectionError = sanitizeErrorMessage(err.message);
-      logStructured('error', 'db_connection_failed', safeDbErrorDetails('connection', err));
+      logStructured('error', 'db_connection_failed', safeDbErrorDetails(err.dbPhase, err));
       throw err;
     }
 
-    // Phase 2: Versioned Index Migrations
-    try {
-      await runMigrations(options);
-      migrationError = null;
-    } catch (err) {
-      err.dbPhase = 'migration';
-      isDbInitialized = false;
-      migrationError = sanitizeErrorMessage(err.message);
-      logStructured('error', 'db_migration_failed', safeDbErrorDetails('migration', err));
-      throw err;
-    }
+    // Phase 2 & 3: Explicit Migrations & Index Verification
+    // Separated from normal serverless cold-start connectivity so index conflicts
+    // (such as uniq_application_job_sent) never block login or normal app startup.
+    const shouldRunMigrations = Boolean(options.runMigrations) || process.env.DB_AUTO_MIGRATE === 'true';
+    if (shouldRunMigrations) {
+      try {
+        await runMigrations(options);
+        migrationError = null;
+      } catch (err) {
+        err.dbPhase = 'migration';
+        isDbInitialized = false;
+        migrationError = sanitizeErrorMessage(err.message);
+        logStructured('error', 'db_migration_failed', safeDbErrorDetails('migration', err));
+        throw err;
+      }
 
-    // Phase 3: Index Verification
-    try {
-      await verifyAllModelIndexes();
-    } catch (err) {
-      err.dbPhase = 'index_verification';
-      isDbInitialized = false;
-      migrationError = sanitizeErrorMessage(err.message);
-      logStructured('error', 'db_index_verification_failed', safeDbErrorDetails('index_verification', err));
-      throw err;
+      try {
+        await verifyAllModelIndexes();
+      } catch (err) {
+        err.dbPhase = 'index_verification';
+        isDbInitialized = false;
+        migrationError = sanitizeErrorMessage(err.message);
+        logStructured('error', 'db_index_verification_failed', safeDbErrorDetails('index_verification', err));
+        throw err;
+      }
     }
 
     storageMode = 'mongodb';
     isDbInitialized = true;
-    logStructured('info', 'db_init_success', { storageMode: 'mongodb' });
+    logStructured('info', 'db_init_success', {
+      storageMode: 'mongodb',
+      migrationsSkipped: !shouldRunMigrations
+    });
 
     // Optional one-time local data.json import when MongoDB is empty in dev
     if (!process.env.JOBFLOW_MONGODB_TEST_URI && process.env.NODE_ENV !== 'test') {
@@ -636,6 +673,7 @@ const db = {
   Job,
   Application,
   EmailAttempt,
+  JobSendLock,
   ScheduledEvent,
   ActivityLog,
   SystemHealth,
@@ -1255,12 +1293,29 @@ const db = {
     if (local.emailAttempts.some(a => a.recordId === record.recordId)) {
       const err = new Error('Duplicate attempt record ID'); err.code = 11000; throw err;
     }
-    if (record.status === 'in_flight' && local.emailAttempts.some(
-      a => a.idempotencyKey === record.idempotencyKey && a.status === 'in_flight'
-    )) {
-      const err = new Error(`E11000 duplicate key error: in_flight attempt already exists for ${record.idempotencyKey}`);
-      err.code = 11000;
-      throw err;
+    if (record.status === 'in_flight') {
+      if (local.emailAttempts.some(a => a.idempotencyKey === record.idempotencyKey && a.status === 'in_flight')) {
+        const err = new Error(`E11000 duplicate key error: in_flight attempt already exists for ${record.idempotencyKey}`);
+        err.code = 11000;
+        throw err;
+      }
+      if (record.jobId) {
+        const latestByAttempt = new Map();
+        const sortedForJob = local.emailAttempts
+          .filter(a => a.jobId === record.jobId)
+          .sort((a, b) => new Date(a.createdAt || a.startedAt || 0) - new Date(b.createdAt || b.startedAt || 0));
+        for (const row of sortedForJob) {
+          latestByAttempt.set(row.attemptId || row.recordId || row.idempotencyKey, row);
+        }
+        const hasActiveInFlight = Array.from(latestByAttempt.values()).some(
+          a => a.status === 'in_flight' && a.attemptId !== record.attemptId
+        );
+        if (hasActiveInFlight) {
+          const err = new Error(`E11000 duplicate key error: active in_flight attempt already exists for job ${record.jobId}`);
+          err.code = 11000;
+          throw err;
+        }
+      }
     }
     local.emailAttempts.push(record); writeLocalData(local); return record;
   },
@@ -1269,7 +1324,20 @@ const db = {
     const attempt = await this.findLatestAttempt(attemptId);
     if (!attempt) return null;
     if (attempt.status !== 'in_flight') return null;
-    return this.appendEmailAttemptOutcome({ ...attempt, ...outcome, recordId: crypto.randomUUID(), completedAt: new Date() });
+    try {
+      return await this.appendEmailAttemptOutcome({
+        ...attempt,
+        ...outcome,
+        recordId: crypto.randomUUID(),
+        completedAt: new Date()
+      });
+    } catch (err) {
+      if (err && err.code === 11000) {
+        const rechecked = await this.findLatestAttempt(attemptId);
+        if (rechecked && rechecked.status !== 'in_flight') return null;
+      }
+      throw err;
+    }
   },
 
   async findLatestAttempt(attemptId) {
@@ -1282,9 +1350,449 @@ const db = {
     return (readLocalData().emailAttempts || []).filter(a => a.attemptId === attemptId).sort((a,b) => new Date(a.createdAt || a.startedAt)-new Date(b.createdAt || b.startedAt));
   },
 
+  async getEmailAttemptsForJob(jobId) {
+    if (isMongoConnected) return EmailAttempt.find({ jobId }).sort({ createdAt: 1, _id: 1 }).lean();
+    return (readLocalData().emailAttempts || [])
+      .filter(a => a.jobId === jobId)
+      .sort((a, b) => new Date(a.createdAt || a.startedAt || 0) - new Date(b.createdAt || b.startedAt || 0));
+  },
+
+  async getLatestAttemptsByJob(jobId) {
+    const rows = await this.getEmailAttemptsForJob(jobId);
+    const latestByAttempt = new Map();
+    for (const row of rows) {
+      const key = row.attemptId || row.recordId || row.idempotencyKey;
+      latestByAttempt.set(key, row);
+    }
+    return Array.from(latestByAttempt.values()).sort(
+      (a, b) => new Date(b.createdAt || b.completedAt || b.startedAt || 0) - new Date(a.createdAt || a.completedAt || a.startedAt || 0)
+    );
+  },
+
   async findLatestAttemptForEvent(eventId) {
     if (isMongoConnected) return EmailAttempt.findOne({ eventId }).sort({ createdAt: -1, _id: -1 }).lean();
     return (readLocalData().emailAttempts || []).filter(a => a.eventId === eventId).reverse().sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0] || null;
+  },
+
+  // ── Per-Job Mutable Send Locks with Monotonic Fencing Tokens (JF-144) ──────
+  async verifyJobSendLockIndex(options = {}) {
+    if (!isMongoConnected) {
+      return { ok: true, mode: 'local', exists: true, reason: '' };
+    }
+    if (_jobSendLockIndexVerified && !options.force) {
+      return { ok: true, mode: 'mongodb', exists: true, cached: true, reason: '' };
+    }
+    const result = await verifyJobSendLockIndexInDb(mongoose.connection.db);
+    if (!result.ok) {
+      _jobSendLockIndexVerified = false;
+      const err = new Error(`JOB_SEND_LOCK_INDEX_MISSING: ${result.reason} Run: node migrations/add-jobsendlock-index.js`);
+      err.code = 'JOB_SEND_LOCK_INDEX_MISSING';
+      if (options.throwOnMissing !== false) throw err;
+      return { ...result, mode: 'mongodb' };
+    }
+    _jobSendLockIndexVerified = true;
+    return { ...result, mode: 'mongodb' };
+  },
+
+  async getJobSendLock(jobId) {
+    if (isMongoConnected) {
+      return await JobSendLock.findOne({ jobId }).lean();
+    }
+    const local = readLocalData();
+    return (local.sendLocks || []).find(l => l.jobId === jobId) || null;
+  },
+
+  async acquireJobSendLock(jobId, options = {}) {
+    const now = new Date();
+    const leaseMs = Number(options.leaseMs || 5 * 60 * 1000);
+    const leaseExpiresAt = new Date(now.getTime() + leaseMs);
+    const ownerId = options.ownerId || `worker-${crypto.randomUUID()}`;
+    const eventId = options.eventId || '';
+    const attemptId = options.attemptId || '';
+
+    if (isMongoConnected) {
+      // Fail closed if the required unique index on jobsendlocks.jobId is absent.
+      await this.verifyJobSendLockIndex();
+
+      // 1. Atomic acquire if lock document already exists in 'free' state.
+      const acquired = await JobSendLock.findOneAndUpdate(
+        { jobId, status: 'free' },
+        {
+          $set: {
+            status: 'locked',
+            ownerId,
+            eventId,
+            attemptId,
+            acquiredAt: now,
+            leaseExpiresAt,
+            releasedAt: null,
+            lastError: ''
+          },
+          $inc: { fencingToken: 1 }
+        },
+        { returnDocument: 'after' }
+      ).lean();
+      if (acquired) return { acquired: true, lock: acquired };
+
+      // 2. If no document exists yet, insert atomically with fencingToken = 1.
+      const existing = await JobSendLock.findOne({ jobId }).lean();
+      if (!existing) {
+        try {
+          const created = await JobSendLock.create({
+            jobId,
+            status: 'locked',
+            ownerId,
+            eventId,
+            attemptId,
+            fencingToken: 1,
+            acquiredAt: now,
+            leaseExpiresAt,
+            releasedAt: null,
+            lastOutcome: '',
+            providerMessageId: '',
+            lastError: ''
+          });
+          return { acquired: true, lock: created.toObject ? created.toObject() : created };
+        } catch (err) {
+          if (err && err.code === 11000) {
+            // Concurrent first insert won; retry conditional acquire on 'free' once.
+            const retry = await JobSendLock.findOneAndUpdate(
+              { jobId, status: 'free' },
+              {
+                $set: {
+                  status: 'locked',
+                  ownerId,
+                  eventId,
+                  attemptId,
+                  acquiredAt: now,
+                  leaseExpiresAt,
+                  releasedAt: null,
+                  lastError: ''
+                },
+                $inc: { fencingToken: 1 }
+              },
+              { returnDocument: 'after' }
+            ).lean();
+            if (retry) return { acquired: true, lock: retry };
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      // 3. Never auto-steal 'locked', 'ambiguous', or 'accepted'.
+      const current = await JobSendLock.findOne({ jobId }).lean();
+      return { acquired: false, lock: current };
+    }
+
+    // Local JSON fallback (single-process dev/test)
+    const local = readLocalData();
+    local.sendLocks = local.sendLocks || [];
+    let lock = local.sendLocks.find(l => l.jobId === jobId);
+    if (!lock) {
+      lock = {
+        jobId,
+        status: 'locked',
+        ownerId,
+        eventId,
+        attemptId,
+        fencingToken: 1,
+        acquiredAt: now.toISOString(),
+        leaseExpiresAt: leaseExpiresAt.toISOString(),
+        releasedAt: null,
+        lastOutcome: '',
+        providerMessageId: '',
+        lastError: ''
+      };
+      local.sendLocks.push(lock);
+      writeLocalData(local);
+      return { acquired: true, lock: { ...lock } };
+    }
+    if (lock.status !== 'free') {
+      return { acquired: false, lock: { ...lock } };
+    }
+    lock.status = 'locked';
+    lock.ownerId = ownerId;
+    lock.eventId = eventId;
+    lock.attemptId = attemptId;
+    lock.fencingToken = (Number(lock.fencingToken) || 0) + 1;
+    lock.acquiredAt = now.toISOString();
+    lock.leaseExpiresAt = leaseExpiresAt.toISOString();
+    lock.releasedAt = null;
+    lock.lastError = '';
+    writeLocalData(local);
+    return { acquired: true, lock: { ...lock } };
+  },
+
+  async transitionJobSendLock(jobId, ownerId, fencingToken, outcome, details = {}) {
+    const now = new Date();
+    const numericToken = Number(fencingToken);
+    let nextStatus = 'ambiguous';
+    if (outcome === 'confirmed_failure' || outcome === 'release_before_smtp') {
+      nextStatus = 'free';
+    } else if (outcome === 'accepted_by_provider') {
+      nextStatus = 'accepted';
+    } else {
+      nextStatus = 'ambiguous';
+    }
+
+    if (isMongoConnected) {
+      const update = {
+        status: nextStatus,
+        lastOutcome: outcome,
+        leaseExpiresAt: null,
+        releasedAt: nextStatus === 'free' ? now : null,
+        lastError: details.error || ''
+      };
+      if (nextStatus === 'free') {
+        update.ownerId = '';
+        update.eventId = '';
+        update.attemptId = '';
+      }
+      if (nextStatus === 'accepted') {
+        update.providerMessageId = details.providerMessageId || '';
+      }
+      return await JobSendLock.findOneAndUpdate(
+        { jobId, status: 'locked', ownerId, fencingToken: numericToken },
+        { $set: update },
+        { returnDocument: 'after' }
+      ).lean();
+    }
+
+    const local = readLocalData();
+    local.sendLocks = local.sendLocks || [];
+    const lock = local.sendLocks.find(
+      l => l.jobId === jobId &&
+        l.status === 'locked' &&
+        l.ownerId === ownerId &&
+        Number(l.fencingToken) === numericToken
+    );
+    if (!lock) return null;
+    lock.status = nextStatus;
+    lock.lastOutcome = outcome;
+    lock.leaseExpiresAt = null;
+    lock.releasedAt = nextStatus === 'free' ? now.toISOString() : null;
+    lock.lastError = details.error || '';
+    if (nextStatus === 'free') {
+      lock.ownerId = '';
+      lock.eventId = '';
+      lock.attemptId = '';
+    }
+    if (nextStatus === 'accepted') {
+      lock.providerMessageId = details.providerMessageId || '';
+    }
+    writeLocalData(local);
+    return { ...lock };
+  },
+
+  async recoverExpiredJobSendLocks() {
+    const now = new Date();
+    let recovered = 0;
+
+    if (isMongoConnected) {
+      const expiredLocks = await JobSendLock.find({
+        status: 'locked',
+        leaseExpiresAt: { $ne: null, $lte: now }
+      }).lean();
+
+      for (const lock of expiredLocks) {
+        const jobAttempts = await this.getLatestAttemptsByJob(lock.jobId);
+        const accepted = jobAttempts.find(a => a.status === 'accepted_by_provider');
+        const inFlight = jobAttempts.find(a => a.status === 'in_flight');
+        const ambiguous = jobAttempts.find(a => a.status === 'ambiguous');
+        const lockAttempt = lock.attemptId ? jobAttempts.find(a => a.attemptId === lock.attemptId) : null;
+
+        if (accepted) {
+          const updated = await JobSendLock.findOneAndUpdate(
+            { jobId: lock.jobId, status: 'locked', fencingToken: lock.fencingToken, leaseExpiresAt: { $lte: now } },
+            {
+              $set: {
+                status: 'accepted',
+                leaseExpiresAt: null,
+                lastOutcome: 'accepted_by_provider',
+                providerMessageId: accepted.providerMessageId || '',
+                lastError: ''
+              }
+            },
+            { returnDocument: 'after' }
+          ).lean();
+          if (updated) {
+            const jobDoc = await Job.findOneAndUpdate(
+              { jobId: lock.jobId },
+              { status: 'Email sent', sentAt: accepted.completedAt || now, messageId: accepted.providerMessageId || '', scheduledAt: null, failureReason: '' },
+              { new: true }
+            ).lean();
+            await this.addApplication({
+              appId: crypto.randomUUID(),
+              jobId: lock.jobId,
+              company: jobDoc?.parsed?.company || 'Not specified',
+              title: jobDoc?.parsed?.title || 'Not specified',
+              recipient: accepted.recipient || jobDoc?.recipient || '',
+              profileId: jobDoc?.selectedProfileId || 'fullstack',
+              status: 'Email sent',
+              sentAt: accepted.completedAt || now,
+              messageId: accepted.providerMessageId || ''
+            }).catch(() => {});
+            recovered++;
+          }
+          continue;
+        }
+
+        if (lockAttempt && lockAttempt.status === 'confirmed_failure' && !inFlight && !ambiguous) {
+          const updated = await JobSendLock.findOneAndUpdate(
+            { jobId: lock.jobId, status: 'locked', fencingToken: lock.fencingToken, leaseExpiresAt: { $lte: now } },
+            {
+              $set: {
+                status: 'free',
+                ownerId: '',
+                eventId: '',
+                attemptId: '',
+                leaseExpiresAt: null,
+                releasedAt: now,
+                lastOutcome: 'confirmed_failure',
+                lastError: lockAttempt.error || ''
+              }
+            },
+            { returnDocument: 'after' }
+          ).lean();
+          if (updated) recovered++;
+          continue;
+        }
+
+        // Unresolved lock (in_flight, no attempt outcome, or ambiguous): NEVER release to 'free'.
+        if (inFlight) {
+          await this.finishEmailAttempt(inFlight.attemptId, {
+            status: 'ambiguous',
+            failureClass: 'worker_lease_expired',
+            error: 'Worker send-lock lease expired during unresolved send.'
+          });
+        }
+        const updated = await JobSendLock.findOneAndUpdate(
+          { jobId: lock.jobId, status: 'locked', fencingToken: lock.fencingToken, leaseExpiresAt: { $lte: now } },
+          {
+            $set: {
+              status: 'ambiguous',
+              leaseExpiresAt: null,
+              lastOutcome: 'worker_lease_expired',
+              lastError: 'Send-lock lease expired while SMTP outcome was unresolved.'
+            }
+          },
+          { returnDocument: 'after' }
+        ).lean();
+        if (updated) {
+          await Job.updateOne(
+            { jobId: lock.jobId, status: 'Sending' },
+            { status: 'Ambiguous', failureReason: 'Send-lock lease expired while email outcome was unresolved.' }
+          );
+          if (lock.eventId) {
+            await ScheduledEvent.updateOne(
+              { eventId: lock.eventId, status: { $in: ['pending', 'claimed'] } },
+              { status: 'ambiguous', lastError: 'Send-lock expired; requires reconciliation.', claimedBy: '', leaseExpiresAt: null }
+            );
+          }
+          recovered++;
+        }
+      }
+      return recovered;
+    }
+
+    // Local JSON fallback
+    const local = readLocalData();
+    local.sendLocks = local.sendLocks || [];
+    let changed = false;
+
+    for (const lock of local.sendLocks) {
+      if (lock.status !== 'locked' || !lock.leaseExpiresAt || new Date(lock.leaseExpiresAt) > now) continue;
+
+      const latestByAttempt = new Map();
+      const sorted = (local.emailAttempts || [])
+        .filter(a => a.jobId === lock.jobId)
+        .sort((a, b) => new Date(a.createdAt || a.startedAt || 0) - new Date(b.createdAt || b.startedAt || 0));
+      for (const row of sorted) {
+        latestByAttempt.set(row.attemptId || row.recordId || row.idempotencyKey, row);
+      }
+      const jobAttempts = Array.from(latestByAttempt.values());
+      const accepted = jobAttempts.find(a => a.status === 'accepted_by_provider');
+      const inFlight = jobAttempts.find(a => a.status === 'in_flight');
+      const ambiguous = jobAttempts.find(a => a.status === 'ambiguous');
+      const lockAttempt = lock.attemptId ? jobAttempts.find(a => a.attemptId === lock.attemptId) : null;
+
+      if (accepted) {
+        lock.status = 'accepted';
+        lock.leaseExpiresAt = null;
+        lock.lastOutcome = 'accepted_by_provider';
+        lock.providerMessageId = accepted.providerMessageId || '';
+        lock.lastError = '';
+        const job = (local.jobs || []).find(j => j.id === lock.jobId || j.jobId === lock.jobId);
+        if (job) {
+          job.status = 'Email sent';
+          job.sentAt = accepted.completedAt || now.toISOString();
+          job.messageId = accepted.providerMessageId || '';
+          job.scheduledAt = null;
+        }
+        local.applications = local.applications || [];
+        if (!local.applications.some(app => app.jobId === lock.jobId && app.status === 'Email sent')) {
+          local.applications.push({
+            appId: crypto.randomUUID(),
+            jobId: lock.jobId,
+            company: job?.parsed?.company || 'Not specified',
+            title: job?.parsed?.title || 'Not specified',
+            recipient: accepted.recipient || job?.recipient || '',
+            profileId: job?.selectedProfileId || 'fullstack',
+            status: 'Email sent',
+            sentAt: accepted.completedAt || now.toISOString(),
+            messageId: accepted.providerMessageId || ''
+          });
+        }
+        recovered++; changed = true; continue;
+      }
+
+      if (lockAttempt && lockAttempt.status === 'confirmed_failure' && !inFlight && !ambiguous) {
+        lock.status = 'free';
+        lock.ownerId = '';
+        lock.eventId = '';
+        lock.attemptId = '';
+        lock.leaseExpiresAt = null;
+        lock.releasedAt = now.toISOString();
+        lock.lastOutcome = 'confirmed_failure';
+        lock.lastError = lockAttempt.error || '';
+        recovered++; changed = true; continue;
+      }
+
+      if (inFlight) {
+        local.emailAttempts.push({
+          ...inFlight,
+          recordId: crypto.randomUUID(),
+          status: 'ambiguous',
+          failureClass: 'worker_lease_expired',
+          error: 'Worker send-lock lease expired during unresolved send.',
+          completedAt: now.toISOString(),
+          createdAt: now.toISOString()
+        });
+      }
+      lock.status = 'ambiguous';
+      lock.leaseExpiresAt = null;
+      lock.lastOutcome = 'worker_lease_expired';
+      lock.lastError = 'Send-lock lease expired while SMTP outcome was unresolved.';
+      const job = (local.jobs || []).find(j => j.id === lock.jobId || j.jobId === lock.jobId);
+      if (job && job.status === 'Sending') {
+        job.status = 'Ambiguous';
+        job.failureReason = 'Send-lock lease expired while email outcome was unresolved.';
+      }
+      if (lock.eventId) {
+        const evt = (local.scheduledEvents || []).find(e => e.eventId === lock.eventId && ['pending', 'claimed'].includes(e.status));
+        if (evt) {
+          evt.status = 'ambiguous';
+          evt.lastError = 'Send-lock expired; requires reconciliation.';
+          evt.claimedBy = '';
+          evt.leaseExpiresAt = null;
+        }
+      }
+      recovered++; changed = true;
+    }
+
+    if (changed) writeLocalData(local);
+    return recovered;
   },
 
   // ── System Health & Scheduler Heartbeats ───────────────────────────────────
@@ -1529,59 +2037,69 @@ const db = {
     if (isMongoConnected) {
       const expired = await ScheduledEvent.find({ status: 'claimed', leaseExpiresAt: { $lte: now } }).lean();
       for (const event of expired) {
-        const attempt = await EmailAttempt.findOne({ eventId: event.eventId }).sort({ createdAt: -1 }).lean();
-        if (attempt) {
-          if (attempt.status === 'accepted_by_provider') {
-            await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'processed', lastError: '', claimedBy: '', leaseExpiresAt: null });
-            const jobDoc = await Job.findOneAndUpdate(
-              { jobId: event.jobId },
-              { status: 'Email sent', sentAt: attempt.completedAt || now, messageId: attempt.providerMessageId || '', scheduledAt: null, failureReason: '' },
-              { new: true }
-            ).lean();
-            const existingApp = await Application.findOne({ jobId: event.jobId, status: 'Email sent' }).lean();
-            if (!existingApp) {
-              await Application.create({
-                appId: crypto.randomUUID(),
-                jobId: event.jobId,
-                company: jobDoc?.parsed?.company || 'Not specified',
-                title: jobDoc?.parsed?.title || 'Not specified',
-                recipient: attempt.recipient || jobDoc?.recipient || '',
-                profileId: jobDoc?.selectedProfileId || 'fullstack',
-                status: 'Email sent',
-                sentAt: attempt.completedAt || now,
-                messageId: attempt.providerMessageId || ''
-              }).catch(() => {});
-            }
-            recovered++;
-            continue;
-          }
-          if (attempt.status === 'in_flight') {
-            await this.appendEmailAttemptOutcome({
-              ...attempt,
-              recordId: crypto.randomUUID(),
-              status: 'ambiguous',
-              failureClass: 'worker_lease_expired',
-              error: 'Worker lease expired during unresolved send.',
-              completedAt: now
-            });
-          }
-          if (attempt.status === 'confirmed_failure') {
+        // JF-144: Inspect ALL latest attempts for the jobId, not only the current eventId.
+        const jobAttempts = await this.getLatestAttemptsByJob(event.jobId);
+        const acceptedAttempt = jobAttempts.find(a => a.status === 'accepted_by_provider');
+        const inFlightAttempt = jobAttempts.find(a => a.status === 'in_flight');
+        const ambiguousAttempt = jobAttempts.find(a => a.status === 'ambiguous');
+        const eventAttempt = jobAttempts.find(a => a.eventId === event.eventId) || await EmailAttempt.findOne({ eventId: event.eventId }).sort({ createdAt: -1 }).lean();
+
+        if (acceptedAttempt) {
+          await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'processed', lastError: '', claimedBy: '', leaseExpiresAt: null });
+          const jobDoc = await Job.findOneAndUpdate(
+            { jobId: event.jobId },
+            { status: 'Email sent', sentAt: acceptedAttempt.completedAt || now, messageId: acceptedAttempt.providerMessageId || '', scheduledAt: null, failureReason: '' },
+            { new: true }
+          ).lean();
+          await this.addApplication({
+            appId: crypto.randomUUID(),
+            jobId: event.jobId,
+            company: jobDoc?.parsed?.company || 'Not specified',
+            title: jobDoc?.parsed?.title || 'Not specified',
+            recipient: acceptedAttempt.recipient || jobDoc?.recipient || '',
+            profileId: jobDoc?.selectedProfileId || 'fullstack',
+            status: 'Email sent',
+            sentAt: acceptedAttempt.completedAt || now,
+            messageId: acceptedAttempt.providerMessageId || ''
+          }).catch(() => {});
+          recovered++;
+          continue;
+        }
+        if (inFlightAttempt) {
+          await this.finishEmailAttempt(inFlightAttempt.attemptId, {
+            status: 'ambiguous',
+            failureClass: 'worker_lease_expired',
+            error: 'Worker lease expired during unresolved send.'
+          });
+          await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'ambiguous', lastError: 'Attempt requires reconciliation.', claimedBy: '', leaseExpiresAt: null });
+          await Job.updateOne({ jobId: event.jobId, status: 'Sending' }, { status: 'Ambiguous', failureReason: 'Worker lease expired while email outcome was unresolved.' });
+          recovered++;
+          continue;
+        }
+        if (ambiguousAttempt) {
+          await ScheduledEvent.updateOne({ eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } }, { status: 'ambiguous', lastError: 'Attempt requires reconciliation.', claimedBy: '', leaseExpiresAt: null });
+          await Job.updateOne({ jobId: event.jobId, status: 'Sending' }, { status: 'Ambiguous', failureReason: ambiguousAttempt.error || 'Email outcome is ambiguous; requires reconciliation.' });
+          recovered++;
+          continue;
+        }
+        if (eventAttempt) {
+          if (eventAttempt.status === 'confirmed_failure') {
             const canRetry = (event.retryCount || 0) < maxRetries;
             const delayMs = Math.min(baseBackoffMs * Math.pow(2, event.retryCount || 0), 15 * 60 * 1000);
             if (canRetry) {
               await ScheduledEvent.updateOne(
                 { eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } },
-                { status: 'pending', $inc: { retryCount: 1 }, scheduledAt: new Date(now.getTime() + delayMs), lastError: attempt.error || 'Confirmed failure recovered for retry.', claimedBy: '', leaseExpiresAt: null, claimedAt: null }
+                { status: 'pending', $inc: { retryCount: 1 }, scheduledAt: new Date(now.getTime() + delayMs), lastError: eventAttempt.error || 'Confirmed failure recovered for retry.', claimedBy: '', leaseExpiresAt: null, claimedAt: null }
               );
             } else {
               await ScheduledEvent.updateOne(
                 { eventId: event.eventId, status: 'claimed', leaseExpiresAt: { $lte: now } },
-                { status: 'failed', lastError: attempt.error || 'Retry limit reached.', claimedBy: '', leaseExpiresAt: null }
+                { status: 'failed', lastError: eventAttempt.error || 'Retry limit reached.', claimedBy: '', leaseExpiresAt: null }
               );
             }
             await Job.updateOne(
               { jobId: event.jobId, status: 'Sending' },
-              { status: canRetry ? 'Scheduled' : 'Schedule failed', failureReason: attempt.error || 'Confirmed SMTP failure.' }
+              { status: canRetry ? 'Scheduled' : 'Schedule failed', failureReason: eventAttempt.error || 'Confirmed SMTP failure.' }
             );
             recovered++;
             continue;
@@ -1656,20 +2174,74 @@ const db = {
         }
       }
 
+      recovered += await this.recoverExpiredJobSendLocks();
       return recovered;
     }
     const local = readLocalData(); let changed = false;
+    const getLocalLatestForJob = (jobId) => {
+      const latestByAttempt = new Map();
+      const sorted = (local.emailAttempts || [])
+        .filter(a => a.jobId === jobId)
+        .sort((a, b) => new Date(a.createdAt || a.startedAt || 0) - new Date(b.createdAt || b.startedAt || 0));
+      for (const row of sorted) {
+        latestByAttempt.set(row.attemptId || row.recordId || row.idempotencyKey, row);
+      }
+      return Array.from(latestByAttempt.values()).sort(
+        (a, b) => new Date(b.createdAt || b.completedAt || b.startedAt || 0) - new Date(a.createdAt || a.completedAt || a.startedAt || 0)
+      );
+    };
     for (const event of (local.scheduledEvents || [])) {
       if (event.status !== 'claimed' || !event.leaseExpiresAt || new Date(event.leaseExpiresAt) > now) continue;
-      const attempt = (local.emailAttempts || []).filter(a => a.eventId === event.eventId).sort((a,b) => new Date(b.createdAt || b.completedAt || b.startedAt)-new Date(a.createdAt || a.completedAt || a.startedAt))[0];
-      if (attempt) {
-        if (attempt.status === 'accepted_by_provider') {
-          event.status = 'processed'; event.claimedBy = ''; event.leaseExpiresAt = null; event.lastError = '';
-          const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
-          if (job) { job.status = 'Email sent'; job.sentAt = attempt.completedAt || now.toISOString(); job.messageId = attempt.providerMessageId || ''; job.scheduledAt = null; }
-          recovered++; changed = true; continue;
+      // JF-144: Inspect ALL latest attempts for the jobId, not only the current eventId.
+      const jobAttempts = getLocalLatestForJob(event.jobId);
+      const acceptedAttempt = jobAttempts.find(a => a.status === 'accepted_by_provider');
+      const inFlightAttempt = jobAttempts.find(a => a.status === 'in_flight');
+      const ambiguousAttempt = jobAttempts.find(a => a.status === 'ambiguous');
+      const eventAttempt = jobAttempts.find(a => a.eventId === event.eventId);
+
+      if (acceptedAttempt) {
+        event.status = 'processed'; event.claimedBy = ''; event.leaseExpiresAt = null; event.lastError = '';
+        const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+        if (job) { job.status = 'Email sent'; job.sentAt = acceptedAttempt.completedAt || now.toISOString(); job.messageId = acceptedAttempt.providerMessageId || ''; job.scheduledAt = null; }
+        local.applications = local.applications || [];
+        if (!local.applications.some(app => app.jobId === event.jobId && app.status === 'Email sent')) {
+          local.applications.push({
+            appId: crypto.randomUUID(),
+            jobId: event.jobId,
+            company: job?.parsed?.company || 'Not specified',
+            title: job?.parsed?.title || 'Not specified',
+            recipient: acceptedAttempt.recipient || job?.recipient || '',
+            profileId: job?.selectedProfileId || 'fullstack',
+            status: 'Email sent',
+            sentAt: acceptedAttempt.completedAt || now.toISOString(),
+            messageId: acceptedAttempt.providerMessageId || ''
+          });
         }
-        if (attempt.status === 'confirmed_failure') {
+        recovered++; changed = true; continue;
+      }
+      if (inFlightAttempt) {
+        local.emailAttempts.push({
+          ...inFlightAttempt,
+          recordId: crypto.randomUUID(),
+          status: 'ambiguous',
+          failureClass: 'worker_lease_expired',
+          error: 'Worker lease expired during unresolved send.',
+          completedAt: now.toISOString(),
+          createdAt: now.toISOString()
+        });
+        event.status = 'ambiguous'; event.claimedBy = ''; event.leaseExpiresAt = null; event.lastError = 'Attempt requires reconciliation.';
+        const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+        if (job && job.status === 'Sending') { job.status = 'Ambiguous'; job.failureReason = 'Worker lease expired while email outcome was unresolved.'; }
+        recovered++; changed = true; continue;
+      }
+      if (ambiguousAttempt) {
+        event.status = 'ambiguous'; event.claimedBy = ''; event.leaseExpiresAt = null; event.lastError = 'Attempt requires reconciliation.';
+        const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
+        if (job && job.status === 'Sending') { job.status = 'Ambiguous'; job.failureReason = ambiguousAttempt.error || 'Email outcome is ambiguous; requires reconciliation.'; }
+        recovered++; changed = true; continue;
+      }
+      if (eventAttempt) {
+        if (eventAttempt.status === 'confirmed_failure') {
           const canRetry = (event.retryCount || 0) < maxRetries;
           const delayMs = Math.min(baseBackoffMs * Math.pow(2, event.retryCount || 0), 15 * 60 * 1000);
           if (canRetry) {
@@ -1683,13 +2255,11 @@ const db = {
           if (job) job.status = event.status === 'pending' ? 'Scheduled' : 'Schedule failed';
           recovered++; changed = true; continue;
         }
-        if (attempt.status === 'in_flight') local.emailAttempts.push({ ...attempt, recordId: crypto.randomUUID(), status: 'ambiguous', failureClass: 'worker_lease_expired', completedAt: now.toISOString(), createdAt: now.toISOString() });
         event.status = 'ambiguous'; event.claimedBy = ''; event.leaseExpiresAt = null;
         const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
         if (job && job.status === 'Sending') { job.status = 'Ambiguous'; job.failureReason = 'Worker lease expired while email outcome was unresolved.'; }
         recovered++;
-      }
-      else {
+      } else {
         event.status = 'pending'; event.claimedAt = null; event.leaseExpiresAt = null; event.claimedBy = ''; recovered++;
         const job = (local.jobs || []).find(j => j.id === event.jobId || j.jobId === event.jobId);
         if (job && !['Email sent', 'Ambiguous'].includes(job.status)) { job.status = 'Scheduled'; job.failureReason = ''; }
@@ -1719,7 +2289,9 @@ const db = {
       }
     }
 
-    if (changed) writeLocalData(local); return recovered;
+    if (changed) writeLocalData(local);
+    recovered += await this.recoverExpiredJobSendLocks();
+    return recovered;
   },
 
   async cancelPendingScheduledEvents(jobId) {

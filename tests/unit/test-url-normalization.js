@@ -2,7 +2,7 @@ const assert = require('assert');
 
 process.env.NODE_ENV = 'test';
 process.env.SCHEDULER_ENABLED = 'false';
-const app = require('./server');
+const app = require('../../server');
 
 let passed = 0;
 const tests = [

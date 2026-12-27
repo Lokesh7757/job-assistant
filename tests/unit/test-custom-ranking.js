@@ -1,6 +1,6 @@
 const assert = require('assert');
-const { scoreProfilesAdvanced } = require('./matchingEngine');
-const { rankingInputKey } = require('./rankingRefresh');
+const { scoreProfilesAdvanced } = require('../../matchingEngine');
+const { rankingInputKey } = require('../../rankingRefresh');
 
 const job = { title: 'Python Developer', raw: 'Python Developer\nRequired skills: Python\nExperience: 2-4 years', experience: '2-4 years' };
 const profile = { profileId: 'custom-example', profileName: 'Python Developer', isCustom: true,

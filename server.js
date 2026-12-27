@@ -34,16 +34,7 @@ function cleanText(s = '') {
   return String(s || '').replace(/\r/g, '').trim();
 }
 
-function loadEnvironment() {
-  require('dotenv').config();
-  if (!process.env.GMAIL_USER) {
-    const examplePath = path.resolve(ROOT, '.env.example');
-    if (fs.existsSync(examplePath)) {
-      require('dotenv').config({ path: examplePath });
-    }
-  }
-}
-loadEnvironment();
+// .env is optional. Never load .env.example as runtime configuration.
 
 const {
   SESSION_COOKIE_NAME,
@@ -697,7 +688,43 @@ async function sendEmailForJob(job, customData = {}) {
     throw new Error('Selected CV PDF was not found in resumes folder.');
   }
 
-  // Idempotency Check: Prevent duplicate email transmission
+  // JF-144: Job-level idempotency hard gate across scheduled and manual sends.
+  const jobLatestAttempts = await db.getLatestAttemptsByJob(job.id);
+  const acceptedJobAttempt = jobLatestAttempts.find(a => a.status === 'accepted_by_provider');
+  if (acceptedJobAttempt) {
+    job.status = 'Email sent';
+    job.sentAt = acceptedJobAttempt.completedAt || acceptedJobAttempt.startedAt || new Date().toISOString();
+    job.messageId = acceptedJobAttempt.providerMessageId || '';
+    job.scheduledAt = null;
+    await db.saveJob(job);
+    await db.addApplication({
+      appId: makeId(),
+      jobId: job.id,
+      company: job.parsed?.company || 'Not specified',
+      title: job.parsed?.title || 'Not specified',
+      recipient: acceptedJobAttempt.recipient || rawTo,
+      profileId: profile.id,
+      selectedResumeFile: path.basename(safeResumePath),
+      status: 'Email sent',
+      sentAt: job.sentAt,
+      messageId: acceptedJobAttempt.providerMessageId || ''
+    }).catch(() => {});
+    console.log(`ℹ️ Provider acceptance already recorded for job ${job.id}. Skipping send.`);
+    return {
+      alreadyDelivered: true,
+      info: { messageId: acceptedJobAttempt.providerMessageId },
+      job,
+      attempt: acceptedJobAttempt
+    };
+  }
+  if (jobLatestAttempts.some(a => a.status === 'in_flight')) {
+    throw new Error('A prior send attempt for this job is still in progress or unresolved. Reconcile its outcome before another send.');
+  }
+  if (jobLatestAttempts.some(a => a.status === 'ambiguous')) {
+    throw new Error('A prior send attempt for this job is ambiguous; reconcile its outcome before another send.');
+  }
+
+  // Idempotency Check: Prevent duplicate email transmission for this specific key
   const scheduleContext = customData.eventId
     ? `${customData.eventId}|attempt-${Number(customData.attemptNumber || 1)}`
     : (job.scheduledAt ? new Date(job.scheduledAt).toISOString() : `instant-${customData.clientNonce || job.id}`);
@@ -729,19 +756,63 @@ async function sendEmailForJob(job, customData = {}) {
     throw new Error('Prior send attempt failed; a controlled retry must be authorized by the scheduler.');
   }
 
-  // Record In-Flight Attempt in Outbox Collection
+  // JF-144: Recheck scheduled-event ownership before acquiring the per-job send lock.
+  if (customData.eventId && customData.workerId) {
+    const stillOwns = await db.ownsScheduledEvent(customData.eventId, customData.workerId);
+    if (!stillOwns) {
+      throw new Error(`Scheduled event ${customData.eventId} ownership lost before SMTP dispatch.`);
+    }
+  }
+
+  // JF-144: Acquire dedicated mutable per-job send lock with monotonic fencingToken.
   const attemptId = makeId();
+  const lockOwnerId = customData.workerId || `manual-${makeId()}`;
+  const lockResult = await db.acquireJobSendLock(job.id, {
+    ownerId: lockOwnerId,
+    eventId: customData.eventId || '',
+    attemptId,
+    leaseMs: customData.lockLeaseMs
+  });
+  if (!lockResult.acquired) {
+    const activeLock = lockResult.lock;
+    if (activeLock && activeLock.status === 'accepted') {
+      job.status = 'Email sent';
+      job.messageId = activeLock.providerMessageId || job.messageId || '';
+      job.scheduledAt = null;
+      await db.saveJob(job);
+      return {
+        alreadyDelivered: true,
+        info: { messageId: activeLock.providerMessageId || '' },
+        job,
+        lock: activeLock
+      };
+    }
+    if (activeLock && activeLock.status === 'ambiguous') {
+      throw new Error('Per-job send lock is in ambiguous state; reconcile its outcome before another send.');
+    }
+    throw new Error('Another worker currently holds the send lock for this job. Skipping duplicate send.');
+  }
+  const { fencingToken } = lockResult.lock;
+
+  // Record In-Flight Attempt in append-only Outbox Collection
   if (!priorAttempt) {
-    await db.appendEmailAttemptOutcome({
-      attemptId,
-      jobId: job.id,
-      idempotencyKey,
-      recipient: rawTo,
-      subject: rawSubject,
-      status: 'in_flight',
-      startedAt: new Date(),
-      eventId: customData.eventId || ''
-    });
+    try {
+      await db.appendEmailAttemptOutcome({
+        attemptId,
+        jobId: job.id,
+        idempotencyKey,
+        recipient: rawTo,
+        subject: rawSubject,
+        status: 'in_flight',
+        startedAt: new Date(),
+        eventId: customData.eventId || ''
+      });
+    } catch (attemptErr) {
+      await db.transitionJobSendLock(job.id, lockOwnerId, fencingToken, 'release_before_smtp', {
+        error: attemptErr.message
+      }).catch(() => {});
+      throw attemptErr;
+    }
   }
 
   let info;
@@ -769,12 +840,16 @@ async function sendEmailForJob(job, customData = {}) {
     });
 
   } catch (smtpErr) {
-    // Record Failure in Attempt Trail
+    // Record Failure in Attempt Trail and transition send lock safely using fencingToken
     const confirmed = Boolean(smtpErr.responseCode && Number(smtpErr.responseCode) >= 400 && Number(smtpErr.responseCode) < 600);
+    const outcome = confirmed ? 'confirmed_failure' : 'ambiguous';
     await db.finishEmailAttempt(attemptId, {
-      status: confirmed ? 'confirmed_failure' : 'ambiguous',
+      status: outcome,
       failureClass: confirmed ? 'provider_rejection' : 'ambiguous_transport_outcome',
       providerResponse: smtpErr.response || '',
+      error: smtpErr.message
+    });
+    await db.transitionJobSendLock(job.id, lockOwnerId, fencingToken, outcome, {
       error: smtpErr.message
     });
     throw smtpErr;
@@ -785,6 +860,9 @@ async function sendEmailForJob(job, customData = {}) {
     status: 'accepted_by_provider',
     providerMessageId: info.messageId || '',
     providerResponse: info.response || ''
+  });
+  await db.transitionJobSendLock(job.id, lockOwnerId, fencingToken, 'accepted_by_provider', {
+    providerMessageId: info.messageId || ''
   });
 
   job.status = 'Email sent';
@@ -815,7 +893,8 @@ async function sendEmailForJob(job, customData = {}) {
 }
 
 function isSchedulerDisabled() {
-  return process.env.SCHEDULER_ENABLED === 'false' ||
+  // Stability-first default: automatic scheduled dispatch is opt-in via SCHEDULER_ENABLED=true.
+  return process.env.SCHEDULER_ENABLED !== 'true' ||
     process.env.JOBFLOW_DISABLE_SCHEDULER === 'true' ||
     process.env.NODE_ENV === 'test';
 }
@@ -872,7 +951,7 @@ async function dispatchDueScheduledJobs(options = {}) {
       try {
         if (!(await db.ownsScheduledEvent(event.eventId, workerId))) continue;
         logSchedulerEvent('info', 'smtp_send_start', { eventId: event.eventId, jobId: claimedJob.id });
-        const sendResult = await sendEmailForJob(claimedJob, { ...payload, eventId: event.eventId, attemptNumber: (event.retryCount || 0) + 1, authorizedRetry: (event.retryCount || 0) > 0 });
+        const sendResult = await sendEmailForJob(claimedJob, { ...payload, eventId: event.eventId, workerId, attemptNumber: (event.retryCount || 0) + 1, authorizedRetry: (event.retryCount || 0) > 0 });
         const latestAttempt = sendResult?.attempt || await db.findLatestAttemptForEvent(event.eventId);
         results.dispatched++;
         logSchedulerEvent('info', 'smtp_send_accepted', { eventId: event.eventId, attemptId: latestAttempt?.attemptId, jobId: claimedJob.id });
@@ -977,7 +1056,6 @@ app.get('/api/health', async (req, res) => {
   if (!auth) {
     return res.json({ ok: true });
   }
-  loadEnvironment();
   const applicantName = cleanText(process.env.USER_FULL_NAME || process.env.APPLICANT_NAME) || 'Applicant';
   res.json({
     ok: true,
@@ -988,7 +1066,9 @@ app.get('/api/health', async (req, res) => {
     mongoConnected: db.isConnected(),
     dbConnected: db.isConnected(),
     dbInitialized: db.isInitialized(),
-    storageMode: db.getStorageMode()
+    storageMode: db.getStorageMode(),
+    schedulerEnabled: !isSchedulerDisabled(),
+    migrationError: db.getMigrationError() || null
   });
 });
 

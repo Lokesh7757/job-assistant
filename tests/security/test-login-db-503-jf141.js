@@ -15,8 +15,8 @@
  */
 const assert = require('assert');
 const mongoose = require('mongoose');
-const { hashPassword } = require('./auth');
-const { isolateTestStore } = require('./testStore');
+const { hashPassword } = require('../../auth');
+const { isolateTestStore } = require('../helpers/testStore');
 
 isolateTestStore();
 
@@ -42,7 +42,7 @@ function withMockedEnv(overrides, fn) {
 }
 
 async function run() {
-  const { initDatabase, resetDatabaseStateForTests, db } = require('./db');
+  const { initDatabase, resetDatabaseStateForTests, db } = require('../../db');
   const origConnect = mongoose.connect.bind(mongoose);
   const origDisconnect = mongoose.disconnect.bind(mongoose);
   const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
@@ -159,7 +159,7 @@ async function run() {
       ADMIN_PASSWORD_HASH: ADMIN_HASH,
       SCHEDULER_ENABLED: 'false'
     }, async () => {
-      const app = require('./server');
+      const app = require('../../server');
       const server = app.listen(0, '127.0.0.1');
       await new Promise(r => server.once('listening', r));
       const port = server.address().port;
@@ -192,7 +192,7 @@ async function run() {
       ADMIN_PASSWORD_HASH: ADMIN_HASH,
       SCHEDULER_ENABLED: 'false'
     }, async () => {
-      const app = require('./server');
+      const app = require('../../server');
       const server = app.listen(0, '127.0.0.1');
       await new Promise(r => server.once('listening', r));
       const port = server.address().port;
@@ -217,7 +217,7 @@ async function run() {
 
   // 8. Login when DB initialization fails returns HTTP 503 {"error":"Database temporarily unavailable."}
   await check('8. Login when DB init fails returns HTTP 503 Database temporarily unavailable', async () => {
-    delete require.cache[require.resolve('./server')];
+    delete require.cache[require.resolve('../../server')];
     resetDatabaseStateForTests();
     mongoose.connect = async () => {
       const err = new Error('MongoServerSelectionError: Atlas unreachable');
@@ -232,7 +232,7 @@ async function run() {
       ADMIN_PASSWORD_HASH: ADMIN_HASH,
       SCHEDULER_ENABLED: 'false'
     }, async () => {
-      const app = require('./server');
+      const app = require('../../server');
       const server = app.listen(0, '127.0.0.1');
       await new Promise(r => server.once('listening', r));
       const port = server.address().port;
@@ -247,7 +247,7 @@ async function run() {
         assert.deepStrictEqual(body, { error: 'Database temporarily unavailable.' });
       } finally {
         await new Promise(r => server.close(r));
-        delete require.cache[require.resolve('./server')];
+        delete require.cache[require.resolve('../../server')];
       }
     });
   });

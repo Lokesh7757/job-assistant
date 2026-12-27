@@ -1,9 +1,10 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { chromium } = require('@playwright/test');
-const { isolateTestStore } = require('./testStore');
-const { hashPassword } = require('./auth');
+const { isolateTestStore } = require('../helpers/testStore');
+const { hashPassword } = require('../../auth');
 
 isolateTestStore();
 
@@ -15,11 +16,10 @@ process.env.ADMIN_USERNAME = TEST_USER;
 process.env.ADMIN_PASSWORD_HASH = hashPassword(TEST_PASS);
 process.env.SCHEDULER_ENABLED = 'false';
 
-const app = require('./server');
-const { db, initDatabase } = require('./db');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
 
-const SCREENSHOT_DIR = path.join(__dirname, 'screenshots');
-fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+const SCREENSHOT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'jobflow-ui-'));
 
 const VIEWPORTS = [
   { width: 320, height: 760 },

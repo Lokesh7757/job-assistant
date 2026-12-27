@@ -1,75 +1,94 @@
-# Personal Job Application Assistant (Hardened Edition)
+# JobFlow
 
-A personal dashboard for collecting developer job postings from Telegram, ranking suitable CVs, preparing personalized job application emails, and dispatching them via Gmail with attachments.
+JobFlow collects job postings, ranks CV profiles, prepares application drafts, tracks applications, and supports email dispatch and scheduled follow-ups.
 
-## Key Features & Hardening
-- **Multi-CV Matching**: Scores jobs across four developer profiles (React, Node.js, Angular, Full Stack) and selects the best-matching resume PDF.
-- **Robust Field Extraction**: Parses job title, company, location, experience, salary, skills, and HR contact emails with emoji and formatting resilience.
-- **Security Hardened**:
-  - **Path Traversal Protection**: Enforces strict directory containment on CV attachments.
-  - **Anti-Spam Rate Limiting**: Restricts email dispatch frequency (max 10 emails / 15 minutes) to protect your Gmail account against abuse or Google lockouts.
-  - **CSRF & Origin Verification**: Rejects cross-site request forgery attacks on state-mutating actions.
-  - **HTTP Security Headers**: Enforces strict CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and Referrer policies.
-  - **Unauthenticated Dashboard API**: The dashboard API has no app-level authentication. Deploy only behind trusted access controls; scheduled dispatch remains protected by `CRON_SECRET`.
-  - **Thread-Safe Atomic Storage**: Prevents file corruption and race conditions during simultaneous Telegram polling and user actions.
+## Technology
 
----
+Node.js, Express, Mongoose and MongoDB, a browser dashboard using plain JavaScript and CSS, Nodemailer, and Playwright for browser checks. Development can use the existing atomic JSON store.
 
-## Requirements
-- Node.js 20+
-- Gmail account with 2-Step Verification and a private Google App Password
-- Optional: Telegram bot token with channel access for automated ingestion
+## Project layout
 
----
+```text
+server.js                 Express application and local entry point
+db.js                     Storage models, initialization and workflows
+*.js                      Shared application modules
+public/                   Dashboard HTML, JavaScript and CSS
+resumes/                  CV PDFs
+tests/
+  unit/                   Matching, extraction, ranking and URL tests
+  integration/            Local workflow and opt-in MongoDB tests
+  reliability/            Crash recovery, locking and JF-144 tests
+  security/               Authentication and configuration safeguards
+  regression/             Pipeline, delivery, UI and other regression tests
+  helpers/                Isolated stores and test runners
+migrations/               Standalone database migrations
+scripts/                  Operator diagnostics and password utility
+docs/                     Workflow guide
+package.json              Commands and dependencies
+vercel.json               Vercel cron configuration
+```
 
-## Setup & Running Locally (Windows PowerShell)
+The server and shared modules remain at the root to preserve existing module paths, data paths and deployment entry points.
 
-1. Open PowerShell in this folder:
-   ```powershell
-   npm install
-   Copy-Item .env.example .env
-   ```
+## Local setup without .env
 
-2. Open `.env` and fill in your details:
-   ```dotenv
-   GMAIL_USER=your_email@gmail.com
-   GMAIL_APP_PASSWORD=your_google_app_password
-   USER_FULL_NAME=Your Full Name
-   PORT=3000
-   ```
+Install a Node.js version supported by `package.json` and run these commands from the repository root.
 
-3. Start the application:
-   ```powershell
-   npm start
-   ```
+```powershell
+npm.cmd ci
+$env:NODE_ENV = "development"
+$env:MONGODB_URI = ""
+npm.cmd start
+```
 
-4. Open your browser:
-   ```
-   http://localhost:3000
-   ```
+Open http://localhost:3000. With no MongoDB URI, development uses the local `data.json` file. This file is ignored by Git. Production refuses to use JSON storage.
 
----
+Browser login requires `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` supplied securely to the server environment. API access requires a session or `APP_API_KEY`. Email and Telegram features require their respective credentials. Do not use example values as credentials.
 
-## Gmail App Password Instructions
-1. Enable **2-Step Verification** on your Google Account.
-2. Visit https://myaccount.google.com/apppasswords and generate an App Password for **Mail**.
-3. Copy the 16-character password into `GMAIL_APP_PASSWORD` in your `.env` file.
-4. **Security Notice**: Never commit `.env` or share your app password. It is only read locally by the server.
+## MongoDB and environments
 
----
+Supply a complete `MONGODB_URI` through the environment when MongoDB is needed. Obtain it from the authorized configuration for that environment. Never commit it or copy credentials into source code. The application does not load `.env.example` automatically.
 
-## Telegram Channel Ingestion (Optional)
-1. Message `@BotFather` on Telegram to create a bot and copy its token.
-2. Add your bot as an admin to your target Telegram channel (`@merntech` or your own channel) with permission to read channel posts.
-3. Put the token in `TELEGRAM_BOT_TOKEN` in `.env`.
-4. Run `npm start`. Jobs posted to the channel will be parsed automatically.
+Local JSON contains local records only. Settings on another device are not transferred by Git. Vercel Production uses its own environment variables and database. Local startup does not access that data unless a MongoDB URI is explicitly configured.
 
----
+## Commands
 
-## File Structure
-- [server.js](file:///e:/job-assistant-mvp/job-assistant-mvp/server.js) — Security middleware, API routing, atomic storage, regex parser, email dispatcher, Telegram long polling
-- [public/](file:///e:/job-assistant-mvp/job-assistant-mvp/public/) — Hardened dashboard UI ([index.html](file:///e:/job-assistant-mvp/job-assistant-mvp/public/index.html), [app.js](file:///e:/job-assistant-mvp/job-assistant-mvp/public/app.js), [styles.css](file:///e:/job-assistant-mvp/job-assistant-mvp/public/styles.css))
-- [resumes/](file:///e:/job-assistant-mvp/job-assistant-mvp/resumes/) — Resume PDF directory
-- [data.json](file:///e:/job-assistant-mvp/job-assistant-mvp/data.json) — Atomic local data store
-- [.env.example](file:///e:/job-assistant-mvp/job-assistant-mvp/.env.example) — Safe configuration template
-"# job-assistant" 
+| Command | Purpose |
+| --- | --- |
+| `npm start` | Start the server |
+| `npm run dev` | Start with Node watch mode |
+| `npm test` | Run all local automated suites |
+| `npm run test:unit` | Matching and extraction tests |
+| `npm run test:integration` | Local workflow and CV tests |
+| `npm run test:reliability` | Recovery and locking tests |
+| `npm run test:security` | Authentication and configuration tests |
+| `npm run test:regression` | Pipeline, delivery and scheduling regressions |
+| `npm run test:ui` | Optional Playwright browser checks |
+
+On Windows use `npm.cmd` in PowerShell if script execution is restricted. Individual files can be run with `node tests/<category>/<file>.js`. The local suite removes inherited database and messaging credentials and disables the scheduler. Browser checks require a Playwright Chromium installation.
+
+## Live database tests
+
+Live tests are excluded from `npm test`. They require `JOBFLOW_ALLOW_MONGO_TESTS=1` and a securely supplied `JOBFLOW_MONGODB_TEST_URI` targeting a dedicated disposable database. These tests can create indexes, change records and, in the integration suite, clear migration records. Never point them at Production or a shared database.
+
+| Command | Required database |
+| --- | --- |
+| `npm run test:mongo` | `jobflow_integration_test` |
+| `npm run test:jf140` | `jobflow_jf140_test` |
+| `npm run test:jf144:mongo` | `jobflow_jf144_test` |
+
+`npm run test-email` is a manual SMTP credential verification and requires `ALLOW_GMAIL_VERIFY=1`. It does not send a message and is excluded from local suites.
+
+## Migrations
+
+Review the target database, backup and migration code before any authorized execution. Standalone index scripts support a read-only preflight using `--dry-run` and a securely configured connection. For example, the JobSendLock script is `node migrations/add-jobsendlock-index.js --dry-run`. It refuses the `job_assistant` database. The concurrency index script is `node migrations/add-concurrency-indexes.js --dry-run`. Both commands connect to the configured database.
+
+The application only runs its automatic migration path when explicitly enabled. Keep `DB_AUTO_MIGRATE` disabled unless an approved rollout requires it.
+
+## Production and scheduler safety
+
+Vercel uses the root Express entry point and `vercel.json`. Configure `NODE_ENV=production`, `MONGODB_URI`, `CRON_SECRET`, `APP_API_KEY`, `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` securely in the deployment environment. Configure email or Telegram credentials only when those integrations are intended. Use a strong unique admin password hash and restrict access to deployment secrets.
+
+Scheduled dispatch is opt-in through `SCHEDULER_ENABLED=true`. `JOBFLOW_DISABLE_SCHEDULER=true` overrides it. The configured Vercel cron endpoint requires a valid bearer `CRON_SECRET`. Keep scheduling disabled during testing and review pending events before enabling dispatch.
+
+See [the workflow guide](docs/JOBFLOW_WORKFLOW_GUIDE.md) for application usage and release checks.

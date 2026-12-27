@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { isolateTestStore } = require('./testStore');
+const { isolateTestStore } = require('../helpers/testStore');
 
 isolateTestStore();
 const TEST_APP_KEY = 'test-jf135-136-api-key-1234567890';
@@ -10,8 +10,8 @@ process.env.APP_API_KEY = TEST_APP_KEY;
 process.env.CRON_SECRET = TEST_CRON_SECRET;
 process.env.SCHEDULER_ENABLED = 'false';
 
-const app = require('./server');
-const { db, initDatabase } = require('./db');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
 
 async function req(port, method, urlPath, body = null, useCron = false) {
   const headers = {

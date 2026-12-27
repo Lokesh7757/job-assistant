@@ -1,8 +1,8 @@
 const assert = require('assert');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
-const { db, initDatabase } = require('./db');
-const { refreshSavedRankings } = require('./rankingRefresh');
+const { db, initDatabase } = require('../../db');
+const { refreshSavedRankings } = require('../../rankingRefresh');
 
 async function run() {
   await initDatabase();

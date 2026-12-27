@@ -2,7 +2,7 @@
 // Tests all 10 critical scenarios requested by user
 
 const assert = require('assert');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
 const {
   CANONICAL_SKILLS,
@@ -12,7 +12,7 @@ const {
   classifyRole,
   checkMandatoryRequirements,
   scoreProfilesAdvanced
-} = require('./matchingEngine');
+} = require('../../matchingEngine');
 
 const registeredTests = [];
 
@@ -146,7 +146,7 @@ test('10. Word boundary check -> "reactive" does not trigger "React"', () => {
 
 // TEST 11: Validation rejects empty, short, or non-job text
 test('11. Validation blocks non-job or too-short input', () => {
-  const { validateJobDescription } = require('./matchingEngine');
+  const { validateJobDescription } = require('../../matchingEngine');
   const r1 = validateJobDescription('hello');
   assert.strictEqual(r1.isValid, false, 'Expected short text to be rejected');
   assert.ok(r1.error.includes('too short'), 'Expected length error message');
@@ -158,7 +158,7 @@ test('11. Validation blocks non-job or too-short input', () => {
 
 // TEST 12: Validation generates warnings for missing email / company without blocking
 test('12. Validation allows valid job but warns about missing email/company', () => {
-  const { validateJobDescription } = require('./matchingEngine');
+  const { validateJobDescription } = require('../../matchingEngine');
   const validText = 'Hiring Senior Backend Engineer. Required skills: Node.js, Express, MongoDB. Experience: 3 years.';
   const r = validateJobDescription(validText, '', {
     title: 'Senior Backend Engineer',
@@ -173,7 +173,7 @@ test('12. Validation allows valid job but warns about missing email/company', ()
 
 // TEST 13: Role-specific email templates generate customized content for each profile
 test('13. Role-specific email templates customize text per profile persona', () => {
-  const { buildRoleSpecificEmail } = require('./matchingEngine');
+  const { buildRoleSpecificEmail } = require('../../matchingEngine');
   const job = { title: 'Node.js Developer', company: 'TechCorp' };
   const mockRanking = {
     id: 'nodejs',
@@ -251,7 +251,7 @@ test('17. Recommendation check: Java Developer -> recommendation: "Do not apply"
 
 // TEST 18: Authentic Email generation uses actual job data format without placeholders
 test('18. Authentic Email body uses verified job data template', () => {
-  const { buildRoleSpecificEmail } = require('./matchingEngine');
+  const { buildRoleSpecificEmail } = require('../../matchingEngine');
   const job = { title: 'Node.js Developer', company: 'MargERP' };
   const rankingProfile = {
     id: 'nodejs',
@@ -267,7 +267,7 @@ test('18. Authentic Email body uses verified job data template', () => {
 
 // TEST 19: Sent applications cannot be deleted (Enforced in db.deleteJob)
 test('19. Sent applications deletion protection throws error', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const testJob = {
     id: 'test-sent-job-999',
     jobId: 'test-sent-job-999',
@@ -299,7 +299,7 @@ test('20. LinkedIn URL extraction — LinkedIn URL is extracted from job text', 
 
 // TEST 21: Role-match score is separate from overall weighted score
 test('21. Role-match score is separate from overall weighted score', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = { title: 'Node.js Developer', experience: '2-3 years', raw: 'Node.js Express MongoDB REST API backend developer needed.' };
   const results = scoreProfilesAdvanced(job);
   const best = results[0];
@@ -332,7 +332,7 @@ test('22. Schedule failed status includes failureReason field', () => {
 
 // TEST 23: Evidence attribution and confidence rating are generated
 test('23. Evidence attribution and confidence rating generated per profile', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = {
     title: 'Node.js Developer',
     company: 'Fintech Solutions',
@@ -352,7 +352,7 @@ test('23. Evidence attribution and confidence rating generated per profile', () 
 
 // TEST 24: Durable EmailAttempt creation and idempotency duplicate rejection
 test('24. EmailAttempt creation and duplicate idempotency rejection', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const testKey = 'idem-key-' + Date.now();
   const attempt = {
     attemptId: 'att-' + Date.now(),
@@ -389,7 +389,7 @@ test('24. EmailAttempt creation and duplicate idempotency rejection', async () =
 
 // TEST 25: Crash recovery — reconcileStuckJobs marks stranded in-flight jobs as Ambiguous
 test('25. Crash recovery transitions stranded in-flight jobs to Ambiguous', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const stuckJobId = 'stuck-job-' + Date.now();
   await db.saveJob({
     id: stuckJobId,
@@ -410,7 +410,7 @@ test('25. Crash recovery transitions stranded in-flight jobs to Ambiguous', asyn
 
 // TEST 26: Production fail-fast — assertDurableStorage rejects local fallback when offline in production
 test('26. Production mode rejects non-durable local fallback when MongoDB is offline', () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const originalEnv = process.env.NODE_ENV;
   try {
     process.env.NODE_ENV = 'production';
@@ -428,7 +428,7 @@ test('26. Production mode rejects non-durable local fallback when MongoDB is off
 
 // TEST 27: System health heartbeats recording and retrieval
 test('27. System health heartbeat records and retrieves health data', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   await db.recordHeartbeat('scheduler_test', { queueSize: 5 }, 'Test heartbeat');
   const healthList = await db.getSystemHealth();
   const testRecord = healthList.find(h => h.component === 'scheduler_test');
@@ -438,7 +438,7 @@ test('27. System health heartbeat records and retrieves health data', async () =
 
 // TEST 28: ScheduledEvent outbox lifecycle (pending -> claimed -> processed)
 test('28. ScheduledEvent outbox lifecycle manages dispatch events cleanly', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const testEventId = 'evt-' + Date.now();
   const testJobId = 'job-evt-' + Date.now();
 
@@ -464,7 +464,7 @@ test('28. ScheduledEvent outbox lifecycle manages dispatch events cleanly', asyn
 
 // TEST 29: ActivityLog audit trail records operations with performedBy metadata
 test('29. ActivityLog audit trail stores and retrieves operational actions', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const testJobId = 'job-audit-' + Date.now();
 
   const log = await db.logActivity({
@@ -484,7 +484,7 @@ test('29. ActivityLog audit trail stores and retrieves operational actions', asy
 
 // TEST 30: Dedicated reconciliation marks ambiguous job confirmed delivered
 test('30. Dedicated reconciliation confirms ambiguous application as delivered', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const ambJobId = 'job-amb-' + Date.now();
 
   await db.saveJob({
@@ -511,7 +511,7 @@ test('30. Dedicated reconciliation confirms ambiguous application as delivered',
 
 // TEST 31: Watchdog metrics query is read-only and idempotent
 test('31. Read-only watchdog metrics query does not mutate or clear job error states', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const errJobId = 'job-err-' + Date.now();
 
   await db.saveJob({
@@ -534,7 +534,7 @@ test('31. Read-only watchdog metrics query does not mutate or clear job error st
 
 // TEST 32: Software Engineer Intern role with 100% tech skills -> Rejected (Ineligible Level)
 test('32. Software Engineer Intern with 100% tech skills -> Rejected, score capped <= 28%', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = {
     title: 'Software Engineer Intern - Full Stack',
     raw: 'Hiring Software Engineer Intern. Required skills: Node.js, Express, MongoDB, React, REST APIs, JavaScript. Stipend provided.'
@@ -550,7 +550,7 @@ test('32. Software Engineer Intern with 100% tech skills -> Rejected, score capp
 
 // TEST 33: Fresher / 0 years role -> Ineligible, score capped <= 28%
 test('33. Fresher role (0 years) -> Ineligible, score capped <= 28%', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = {
     title: 'Graduate Trainee / Fresher Node.js Developer',
     experience: '0-0 years',
@@ -566,7 +566,7 @@ test('33. Fresher role (0 years) -> Ineligible, score capped <= 28%', () => {
 
 // TEST 34: Senior Developer role (5+ years) -> Ineligible, score capped <= 28%
 test('34. Senior role requiring 5+ years -> Ineligible, score capped <= 28%', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = {
     title: 'Senior Backend Engineer',
     experience: '5+ years',
@@ -582,7 +582,7 @@ test('34. Senior role requiring 5+ years -> Ineligible, score capped <= 28%', ()
 
 // TEST 35: Mid-level Developer (2-4 years) -> Eligible, Approved, score >= 80%
 test('35. Mid-level Developer (2-4 years) -> Eligible, recommendation "Apply", score >= 80%', () => {
-  const { scoreProfilesAdvanced } = require('./matchingEngine');
+  const { scoreProfilesAdvanced } = require('../../matchingEngine');
   const job = {
     title: 'Full Stack Developer',
     experience: '2-4 years',
@@ -597,7 +597,7 @@ test('35. Mid-level Developer (2-4 years) -> Eligible, recommendation "Apply", s
 });
 
 test('36. Concurrent workers can claim a scheduled event only once', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const eventId = `evt-race-${Date.now()}`;
   await db.createScheduledEvent({ eventId, jobId: `job-${eventId}`, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
   const claims = await Promise.all([db.claimScheduledEvent(eventId, 'worker-a'), db.claimScheduledEvent(eventId, 'worker-b')]);
@@ -605,7 +605,7 @@ test('36. Concurrent workers can claim a scheduled event only once', async () =>
 });
 
 test('37. Cancellation and event claim have one winning transition', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const eventId = `evt-cancel-${Date.now()}`; const jobId = `job-${eventId}`;
   await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
   const [claim, cancel] = await Promise.all([db.claimScheduledEvent(eventId, 'worker'), db.cancelPendingScheduledEvents(jobId)]);
@@ -613,7 +613,7 @@ test('37. Cancellation and event claim have one winning transition', async () =>
 });
 
 test('38. Finishing an email attempt preserves its original in-flight record data', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const key = `attempt-history-${Date.now()}`; const attemptId = `attempt-${Date.now()}`;
   await db.appendEmailAttemptOutcome({ attemptId, jobId: 'job-history', eventId: 'event-history', idempotencyKey: key, recipient: 'hr@example.com', status: 'in_flight', startedAt: new Date() });
   const finished = await db.finishEmailAttempt(attemptId, { status: 'ambiguous', error: 'SMTP timeout' });
@@ -627,7 +627,7 @@ test('38. Finishing an email attempt preserves its original in-flight record dat
 });
 
 test('39. Expired lease with an in-flight attempt becomes ambiguous, never pending', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const eventId = `evt-expired-${Date.now()}`; const attemptId = `attempt-${Date.now()}`;
   await db.createScheduledEvent({ eventId, jobId: `job-${eventId}`, scheduledAt: new Date(Date.now() - 1000), status: 'pending', payload: {} });
   await db.claimScheduledEvent(eventId, 'worker', -1000);
@@ -642,7 +642,7 @@ test('39. Expired lease with an in-flight attempt becomes ambiguous, never pendi
 });
 
 test('40. Expired lease without an attempt restores the linked job to Scheduled', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const eventId = `evt-no-attempt-${Date.now()}`; const jobId = `job-${eventId}`;
   await db.saveJob({ id: jobId, jobId, status: 'Scheduled', scheduledAt: new Date(Date.now() - 5000).toISOString(), parsed: { title: 'Test role' } });
   await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 5000), status: 'pending', payload: {} });
@@ -654,7 +654,7 @@ test('40. Expired lease without an attempt restores the linked job to Scheduled'
 });
 
 test('41. Accepted attempt recovered after worker crash is processed without resend', async () => {
-  const { db } = require('./db');
+  const { db } = require('../../db');
   const eventId = `evt-accepted-crash-${Date.now()}`; const jobId = `job-${eventId}`; const attemptId = `attempt-${eventId}`; const key = `key-${eventId}`;
   await db.saveJob({ id: jobId, jobId, status: 'Sending', parsed: { title: 'Test role' } });
   await db.createScheduledEvent({ eventId, jobId, scheduledAt: new Date(Date.now() - 5000), status: 'pending', payload: {} });

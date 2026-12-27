@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { isolateTestStore } = require('./testStore');
+const { isolateTestStore } = require('../helpers/testStore');
 
 isolateTestStore();
 const TEST_APP_KEY = 'test-jf138b-api-key-1234567890';
@@ -8,8 +8,8 @@ process.env.MONGODB_URI = '';
 process.env.APP_API_KEY = TEST_APP_KEY;
 process.env.SCHEDULER_ENABLED = 'false';
 
-const app = require('./server');
-const { db, initDatabase } = require('./db');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
 
 async function run() {
   await initDatabase();

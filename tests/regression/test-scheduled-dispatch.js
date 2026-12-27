@@ -1,11 +1,11 @@
 const assert = require('assert');
 const http = require('http');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
 process.env.NODE_ENV = 'test';
 
-const app = require('./server');
-const { db, initDatabase, resetDatabaseStateForTests } = require('./db');
+const app = require('../../server');
+const { db, initDatabase, resetDatabaseStateForTests } = require('../../db');
 
 function makeJob(id, overrides = {}) {
   return {

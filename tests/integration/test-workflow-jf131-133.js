@@ -3,14 +3,14 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
 process.env.NODE_ENV = 'test';
 
-const app = require('./server');
-const { db, initDatabase } = require('./db');
-const { evaluateDuplicate, buildDescriptionFingerprint } = require('./duplicateDetector');
-const { extractJobFromUrl, validateSourceUrl, parseJobFromHtml } = require('./urlExtractor');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
+const { evaluateDuplicate, buildDescriptionFingerprint } = require('../../duplicateDetector');
+const { extractJobFromUrl, validateSourceUrl, parseJobFromHtml } = require('../../urlExtractor');
 
 function req(port, method, urlPath, headers = {}, body = null) {
   return new Promise((resolve, reject) => {
@@ -46,8 +46,8 @@ async function run() {
   const auth = { Authorization: `Bearer ${apiKey}` };
 
   // ── JF-131: Cover Letter Removal & Legacy Compatibility ──
-  const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
-  const appJs = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'app.js'), 'utf8');
   assert.strictEqual(html.includes('id="coverLetter"'), false, 'Cover letter textarea must be removed');
   assert.strictEqual(html.includes('Cover Letter Draft'), false, 'Cover Letter Draft label must be removed');
   assert.strictEqual(appJs.includes('coverLetter'), false, 'app.js must not reference coverLetter');

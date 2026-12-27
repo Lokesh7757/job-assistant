@@ -1,9 +1,9 @@
 const assert = require('assert');
 const crypto = require('crypto');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
-const app = require('./server');
-const { db, initDatabase } = require('./db');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
 process.env.MONGODB_URI = '';
 
 async function run() {
@@ -96,7 +96,7 @@ async function run() {
   }
 
   // Verify scheduler refuses to start when DB is uninitialized (e.g. failed migration)
-  const { resetDatabaseStateForTests } = require('./db');
+  const { resetDatabaseStateForTests } = require('../../db');
   resetDatabaseStateForTests();
   assert.throws(
     () => app.startEmailScheduler(),

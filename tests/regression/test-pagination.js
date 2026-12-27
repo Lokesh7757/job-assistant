@@ -7,7 +7,7 @@ const {
   matchesJobFilters,
   compareJobs,
   hasPaginationQuery
-} = require('./pagination');
+} = require('../../pagination');
 
 function makeJobs(count) {
   const companies = ['Acme Labs', 'Beta Systems', 'CloudCorp', 'Delta Soft', 'Echo Tech'];

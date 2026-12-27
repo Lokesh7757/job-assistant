@@ -8,10 +8,17 @@
     "build": "node -e \"console.log('Build ready')\"",
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test-matcher.js && node test-reliability.js && node test-url-normalization.js && node test-pipeline.js && node test-delivery-workflow.js && node test-ranking-refresh.js && node test-pdf-review.js && node test-job-extraction.js && node test-cv-upload.js && node test-pagination.js && node test-auth-security.js && node test-custom-ranking.js",
-    "test-email": "node test-gmail.js",
-    "test:mongo": "node test-mongo-integration.js",
-    "test:jf140": "node test-jf140-dual-process-mongo.js"
+    "test": "node tests/helpers/run-suite.js",
+    "test:unit": "node tests/helpers/run-suite.js unit",
+    "test:integration": "node tests/helpers/run-suite.js integration",
+    "test:reliability": "node tests/helpers/run-suite.js reliability",
+    "test:security": "node tests/helpers/run-suite.js security",
+    "test:regression": "node tests/helpers/run-suite.js regression",
+    "test:ui": "node tests/regression/test-playwright-ui-jf138.js",
+    "test:mongo": "node tests/integration/test-mongo-integration.js",
+    "test:jf140": "node tests/integration/test-jf140-dual-process-mongo.js",
+    "test:jf144:mongo": "node tests/integration/test-jf144-mongo.js",
+    "test-email": "node scripts/check-gmail.js"
   },
   "engines": {
     "node": ">=20.16.0 <21 || >=22.3.0"

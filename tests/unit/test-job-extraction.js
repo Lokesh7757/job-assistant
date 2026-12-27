@@ -1,14 +1,14 @@
 const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
-require('./testStore').isolateTestStore();
+require('../helpers/testStore').isolateTestStore();
 process.env.MONGODB_URI = '';
 const TEST_APP_KEY = 'test-job-extraction-key-1234567890';
 process.env.APP_API_KEY = TEST_APP_KEY;
-const app = require('./server');
-const { db, initDatabase } = require('./db');
-const { extractJobDetails, mergeJobDetails, isValidJobUrl } = require('./jobDetails');
-const { buildRoleSpecificEmail } = require('./matchingEngine');
+const app = require('../../server');
+const { db, initDatabase } = require('../../db');
+const { extractJobDetails, mergeJobDetails, isValidJobUrl } = require('../../jobDetails');
+const { buildRoleSpecificEmail } = require('../../matchingEngine');
 
 async function run() {
   let passed = 0;
