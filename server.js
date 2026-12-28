@@ -657,13 +657,15 @@ async function sendEmailForJob(job, customData = {}) {
   if (process.env.NODE_ENV === 'test' && !testTransport) {
     throw new Error('REAL_EMAIL_BLOCKED_IN_TEST: Real SMTP email delivery is forbidden during tests.');
   }
-  if (!testTransport) loadEnvironment();
   const applicantName = testTransport ? 'JobFlow Test' : (cleanText(process.env.USER_FULL_NAME) || 'Applicant');
   const gmailUser = testTransport ? 'test-sender@example.invalid' : cleanText(process.env.GMAIL_USER);
   const gmailPass = testTransport ? 'test-only-password' : cleanText(process.env.GMAIL_APP_PASSWORD);
 
   if (!smtpTransportFactory.__testTransport && (!gmailUser || !gmailPass)) {
-    throw new Error('Gmail is not configured yet. Set GMAIL_USER and GMAIL_APP_PASSWORD in .env.');
+    const configErr = new Error('Gmail is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD in your environment variables.');
+    configErr.statusCode = 500;
+    configErr.exposeMessage = true;
+    throw configErr;
   }
 
   const rawTo = cleanText(customData.to || job.recipient || job.parsed?.email);
@@ -673,10 +675,14 @@ async function sendEmailForJob(job, customData = {}) {
 
   const emailRegex = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
   if (!rawTo || !emailRegex.test(rawTo) || /[\r\n]/.test(rawTo)) {
-    throw new Error('Invalid HR/recruiter email address.');
+    const err = new Error('Invalid HR/recruiter email address.');
+    err.statusCode = 400;
+    throw err;
   }
   if (!rawSubject || !rawBody) {
-    throw new Error('Email subject and body are required.');
+    const err = new Error('Email subject and body are required.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const allProfiles = await getAllProfiles();
@@ -685,7 +691,9 @@ async function sendEmailForJob(job, customData = {}) {
   const safeResumePath = resolveResumePath(profile, keepHistoricalFile ? job.selectedResumeFile : null);
 
   if (!safeResumePath || !isPathInsideDir(RESUMES_DIR, safeResumePath) || !fs.existsSync(safeResumePath)) {
-    throw new Error('Selected CV PDF was not found in resumes folder.');
+    const err = new Error('Selected CV PDF was not found in resumes folder.');
+    err.statusCode = 400;
+    throw err;
   }
 
   // JF-144: Job-level idempotency hard gate across scheduled and manual sends.
@@ -1631,7 +1639,15 @@ app.post('/api/jobs/:id/send', rateLimitEmailSending, async (req, res) => {
         // Keep Sending status to prevent accidental duplicate send on state error
       }
     }
-    res.status(400).json({ error: e.message });
+    const statusCode = Number(e?.statusCode);
+    if (statusCode >= 400 && statusCode < 500) {
+      return res.status(statusCode).json({ error: e.message });
+    }
+    if (statusCode === 500 && e?.exposeMessage) {
+      return res.status(500).json({ error: e.message });
+    }
+    console.error('Send endpoint error:', e?.message || e);
+    res.status(500).json({ error: 'Internal server error while processing send request.' });
   } finally {
     inFlightDuplicateKeys.delete(lockKey);
   }

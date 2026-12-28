@@ -7,7 +7,7 @@ const suites = {
   integration: ['integration/test-cv-upload.js', 'integration/test-workflow-jf131-133.js'],
   reliability: ['reliability/test-reliability.js', 'reliability/test-crash-and-race-jf135-136.js', 'reliability/test-scheduling-crash-recovery-jf138b.js', 'reliability/test-jf144-jobsendlock-index.js', 'reliability/test-jf144-reliability.js'],
   security: ['security/test-auth-security.js', 'security/test-jf144-mongo-safety.js', 'security/test-mongo-local-config.js', 'security/test-login-db-503-jf141.js'],
-  regression: ['regression/test-pipeline.js', 'regression/test-delivery-workflow.js', 'regression/test-pdf-review.js', 'regression/test-pagination.js', 'regression/test-scheduled-dispatch.js']
+  regression: ['regression/test-pipeline.js', 'regression/test-delivery-workflow.js', 'regression/test-pdf-review.js', 'regression/test-pagination.js', 'regression/test-scheduled-dispatch.js', 'regression/test-jf145-send-env.js']
 };
 
 const selection = process.argv[2] || 'default';
