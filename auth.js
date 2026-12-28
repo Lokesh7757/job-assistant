@@ -142,7 +142,7 @@ function createLoginRateLimiter({ windowMs = 15 * 60 * 1000, maxAttempts = 5 } =
     }
   };
 }
-
+// function validateAdminCredentials checks if the provided username and password match the expected admin credentials stored in environment variables. It returns an object indicating whether the credentials are configured and valid.
 function validateAdminCredentials(username, password) {
   const expectedUser = (process.env.ADMIN_USERNAME || '').trim();
   const expectedHash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
